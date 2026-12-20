@@ -1,8 +1,10 @@
 import asyncio
+import html
 import json
 import logging
 import uuid
 from pathlib import Path
+from typing import Optional
 
 import pytz
 from aiogram import Bot, Dispatcher, F
@@ -16,25 +18,33 @@ from aiogram.types import (
 )
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.cron import CronTrigger
+from apscheduler.triggers.interval import IntervalTrigger
 
-from card_maker import build_meta_card, build_news_card
+from card_maker import build_hero_day_card, build_meta_card, build_news_card
 from config import (
     ADMIN_ID,
     BOT_TOKEN,
     CHANNEL_ID,
+    CHANNEL_SIGNATURE,
     DATA_DIR,
     MEDIA_DIR,
     MEME_HOUR,
     META_HOUR,
     NEWS_HOUR,
+    PATCH_CHECK_MINUTES,
     POLL_HOUR,
     TIMEZONE,
 )
 from dota_data import (
+    check_new_valve_patch,
+    fetch_antimeta_heroes,
     fetch_fresh_meme,
     fetch_fresh_news,
+    fetch_hero_of_the_day,
+    fetch_pro_matches,
     fetch_top_meta_heroes,
     get_next_poll,
+    get_next_quiz,
 )
 
 logging.basicConfig(
@@ -46,7 +56,6 @@ logger = logging.getLogger("dota-pulse-bot")
 DRAFTS_FILE = DATA_DIR / "pending_drafts.json"
 
 dp = Dispatcher()
-# Хранит draft_id, который админ сейчас редактирует
 EDITING_DRAFT: dict[int, str] = {}
 
 
@@ -63,59 +72,93 @@ def _save_drafts(drafts: dict) -> None:
     DRAFTS_FILE.write_text(json.dumps(drafts, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
-def _moderation_kb(draft_id: str) -> InlineKeyboardMarkup:
-    return InlineKeyboardMarkup(
-        inline_keyboard=[
-            [
-                InlineKeyboardButton(text="✅ Опубликовать", callback_data=f"pub:{draft_id}"),
-                InlineKeyboardButton(text="✏️ Редактировать", callback_data=f"edit:{draft_id}"),
-            ],
-            [
-                InlineKeyboardButton(text="❌ Отменить", callback_data=f"rej:{draft_id}"),
-            ],
+def _moderation_kb(draft_id: str, source_kind: Optional[str] = None) -> InlineKeyboardMarkup:
+    rows = [
+        [
+            InlineKeyboardButton(text="✅ Опубликовать", callback_data=f"pub:{draft_id}"),
+            InlineKeyboardButton(text="✏️ Редактировать", callback_data=f"edit:{draft_id}"),
         ]
-    )
+    ]
+    second_row = []
+    if source_kind:
+        second_row.append(InlineKeyboardButton(text="🔄 Другой вариант", callback_data=f"regen:{draft_id}"))
+    second_row.append(InlineKeyboardButton(text="❌ Отменить", callback_data=f"rej:{draft_id}"))
+    rows.append(second_row)
+    return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
 def _is_admin(user_id: int) -> bool:
     return ADMIN_ID != 0 and user_id == ADMIN_ID
 
 
+def _append_signature(body: str) -> str:
+    body = (body or "").strip()
+    if "Dota Pulse" in body or "dotapulse_news" in body:
+        return body
+    if not body:
+        return CHANNEL_SIGNATURE
+    return f"{body}\n\n{CHANNEL_SIGNATURE}"
+
+
 async def _send_draft_preview(bot: Bot, draft_id: str, draft: dict, label: str = "Черновик") -> None:
-    """Отправляет админу в личку предпросмотр черновика с кнопками модерации."""
-    kb = _moderation_kb(draft_id)
+    """Отправляет админу в личку чистый предпросмотр черновика без дубля тега канала."""
+    kb = _moderation_kb(draft_id, source_kind=draft.get("source_kind"))
     dtype = draft["type"]
+    pm = draft.get("parse_mode", "HTML")
 
     if dtype == "photo":
-        photo_path = Path(draft["photo_path"])
+        photo_src = draft.get("file_id") or FSInputFile(Path(draft["photo_path"]))
         caption = draft.get("caption", "")
-        preview_caption = f"📝 <b>{label} для {CHANNEL_ID}:</b>\n\n{caption}"
-        if len(preview_caption) > 1020:
-            preview_caption = preview_caption[:1017] + "..."
-        await bot.send_photo(
-            ADMIN_ID,
-            photo=FSInputFile(photo_path),
-            caption=preview_caption,
-            parse_mode=draft.get("parse_mode", "HTML"),
-            reply_markup=kb,
-        )
+        preview = f"📝 <b>{label}:</b>\n\n{caption}" if pm == "HTML" else f"📝 {label}:\n\n{caption}"
+        if len(preview) > 1020:
+            preview = preview[:1017] + "..."
+        await bot.send_photo(ADMIN_ID, photo=photo_src, caption=preview, parse_mode=pm, reply_markup=kb)
+
+    elif dtype == "video":
+        caption = draft.get("caption", "")
+        preview = f"📝 <b>{label}:</b>\n\n{caption}" if pm == "HTML" else f"📝 {label}:\n\n{caption}"
+        if len(preview) > 1020:
+            preview = preview[:1017] + "..."
+        await bot.send_video(ADMIN_ID, video=draft["file_id"], caption=preview, parse_mode=pm, reply_markup=kb)
+
+    elif dtype == "animation":
+        caption = draft.get("caption", "")
+        preview = f"📝 <b>{label}:</b>\n\n{caption}" if pm == "HTML" else f"📝 {label}:\n\n{caption}"
+        if len(preview) > 1020:
+            preview = preview[:1017] + "..."
+        await bot.send_animation(ADMIN_ID, animation=draft["file_id"], caption=preview, parse_mode=pm, reply_markup=kb)
+
     elif dtype == "text":
+        text = draft.get("text", "")
+        preview = f"📝 <b>{label}:</b>\n\n{text}" if pm == "HTML" else f"📝 {label}:\n\n{text}"
         await bot.send_message(
             ADMIN_ID,
-            f"📝 <b>{label} для {CHANNEL_ID}:</b>\n\n{draft['text']}",
-            parse_mode=draft.get("parse_mode", "HTML"),
+            preview,
+            parse_mode=pm,
+            disable_web_page_preview=True,
             reply_markup=kb,
         )
-    elif dtype == "poll":
-        options_preview = "\n".join(f"• {opt}" for opt in draft["options"])
+
+    elif dtype in ("poll", "quiz"):
+        options_lines = []
+        correct_id = draft.get("correct_option_id")
+        for idx, opt in enumerate(draft["options"]):
+            mark = " ✅" if dtype == "quiz" and idx == correct_id else ""
+            options_lines.append(f"• {html.escape(opt)}{mark}")
+        extra = ""
+        if dtype == "quiz" and draft.get("explanation"):
+            extra = f"\n\n💡 <i>{html.escape(draft['explanation'])}</i>"
         await bot.send_message(
             ADMIN_ID,
-            f"📝 <b>{label} опроса для {CHANNEL_ID}:</b>\n\n"
-            f"<b>{draft['question']}</b>\n\n{options_preview}",
+            f"📝 <b>{label}:</b>\n\n<b>{html.escape(draft['question'])}</b>\n\n"
+            + "\n".join(options_lines)
+            + extra,
             parse_mode="HTML",
             reply_markup=kb,
         )
 
+
+# --- Генераторы черновиков ---
 
 async def send_news_draft(bot: Bot) -> None:
     news = await fetch_fresh_news()
@@ -130,11 +173,11 @@ async def send_news_draft(bot: Bot) -> None:
     )
 
     caption = (
-        f"🔥 <b>{news['title']}</b>\n\n"
-        f"{news['summary']}\n\n"
-        f"💬 Что думаете по этому поводу? Пишите в комментарии 👇\n\n"
+        f"🔥 <b>{html.escape(news['title'])}</b>\n\n"
+        f"{html.escape(news['summary'])}\n\n"
+        f"💬 Что думаете? Пишите в комментарии 👇\n\n"
         f"#киберспорт\n"
-        f"⚡ Dota Pulse ({CHANNEL_ID})"
+        f"{CHANNEL_SIGNATURE}"
     )
 
     draft_id = uuid.uuid4().hex[:10]
@@ -144,9 +187,9 @@ async def send_news_draft(bot: Bot) -> None:
         "photo_path": str(card_path),
         "caption": caption,
         "parse_mode": "HTML",
+        "source_kind": "news",
     }
     _save_drafts(drafts)
-
     await _send_draft_preview(bot, draft_id, drafts[draft_id], label="Черновик новости")
 
 
@@ -157,7 +200,7 @@ async def send_meta_draft(bot: Bot) -> None:
             await bot.send_message(ADMIN_ID, "⚠️ Не удалось загрузить статистику OpenDota. Попробуйте позже.")
             return
 
-        card_path = build_meta_card(heroes)
+        card_path = build_meta_card(heroes, title="ТОП-3 ГЕРОЯ ДЛЯ АПА ММР", mode="meta")
         h1, h2, h3 = heroes[0], heroes[1], heroes[2]
 
         caption = (
@@ -168,7 +211,7 @@ async def send_meta_draft(bot: Bot) -> None:
             f"3️⃣ <b>{h3['localized_name']}</b> ({h3['role_ru']}) — <b>{h3['winrate']}% побед</b>\n\n"
             f"💬 Кем сами апаете рейтинг на этой неделе? Делитесь в комментах 👇\n\n"
             f"#мета\n"
-            f"⚡ Dota Pulse ({CHANNEL_ID})"
+            f"{CHANNEL_SIGNATURE}"
         )
 
         draft_id = uuid.uuid4().hex[:10]
@@ -178,27 +221,141 @@ async def send_meta_draft(bot: Bot) -> None:
             "photo_path": str(card_path),
             "caption": caption,
             "parse_mode": "HTML",
+            "source_kind": "meta",
         }
         _save_drafts(drafts)
-
-        await _send_draft_preview(bot, draft_id, drafts[draft_id], label="Черновик карточки меты")
+        await _send_draft_preview(bot, draft_id, drafts[draft_id], label="Черновик меты")
     except Exception as exc:
         logger.exception("Ошибка генерации карточки меты")
         await bot.send_message(ADMIN_ID, f"⚠️ Ошибка при сборке карточки меты: {exc}")
 
 
+async def send_antimeta_draft(bot: Bot) -> None:
+    try:
+        heroes = await fetch_antimeta_heroes(limit=3)
+        if len(heroes) < 3:
+            await bot.send_message(ADMIN_ID, "⚠️ Не удалось загрузить статистику OpenDota.")
+            return
+
+        card_path = build_meta_card(heroes, title="АНТИ-МЕТА: КОГО НЕ ПИКАТЬ", mode="antimeta")
+        h1, h2, h3 = heroes[0], heroes[1], heroes[2]
+
+        caption = (
+            f"📉 <b>Анти-мета патча: 3 героя, на которых сейчас тяжелее всего побеждать</b>\n\n"
+            f"Худший винрейт в пабликах (ранги Легенда–Титан):\n\n"
+            f"1️⃣ <b>{h1['localized_name']}</b> ({h1['role_ru']}) — <b>{h1['winrate']}% побед</b>\n"
+            f"2️⃣ <b>{h2['localized_name']}</b> ({h2['role_ru']}) — <b>{h2['winrate']}% побед</b>\n"
+            f"3️⃣ <b>{h3['localized_name']}</b> ({h3['role_ru']}) — <b>{h3['winrate']}% побед</b>\n\n"
+            f"💬 Согласны или кто-то из них просто недооценён? Пишите в комментарии 👇\n\n"
+            f"#мета\n"
+            f"{CHANNEL_SIGNATURE}"
+        )
+
+        draft_id = uuid.uuid4().hex[:10]
+        drafts = _load_drafts()
+        drafts[draft_id] = {
+            "type": "photo",
+            "photo_path": str(card_path),
+            "caption": caption,
+            "parse_mode": "HTML",
+            "source_kind": "antimeta",
+        }
+        _save_drafts(drafts)
+        await _send_draft_preview(bot, draft_id, drafts[draft_id], label="Черновик анти-меты")
+    except Exception as exc:
+        logger.exception("Ошибка генерации анти-меты")
+        await bot.send_message(ADMIN_ID, f"⚠️ Ошибка при сборке анти-меты: {exc}")
+
+
+async def send_hero_day_draft(bot: Bot) -> None:
+    try:
+        hero = await fetch_hero_of_the_day()
+        if not hero:
+            await bot.send_message(ADMIN_ID, "⚠️ Не удалось загрузить данные героя дня.")
+            return
+
+        card_path = build_hero_day_card(hero)
+        item_names = ", ".join(it["dname"] for it in (hero.get("items") or [])[:6])
+        items_line = f"🛠 <b>Популярные предметы:</b> {html.escape(item_names)}\n\n" if item_names else ""
+
+        caption = (
+            f"⚔️ <b>Герой дня: {hero['localized_name']}</b>\n\n"
+            f"🎯 Роль: <b>{hero['role_ru']}</b>\n"
+            f"📊 Винрейт на Легенда–Титан: <b>{hero['winrate']}% побед</b>\n\n"
+            f"{items_line}"
+            f"💬 Играете на {hero['localized_name']} в этом патче? Что собираете первым слотом? 👇\n\n"
+            f"#мета\n"
+            f"{CHANNEL_SIGNATURE}"
+        )
+
+        draft_id = uuid.uuid4().hex[:10]
+        drafts = _load_drafts()
+        drafts[draft_id] = {
+            "type": "photo",
+            "photo_path": str(card_path),
+            "caption": caption,
+            "parse_mode": "HTML",
+            "source_kind": "hero",
+        }
+        _save_drafts(drafts)
+        await _send_draft_preview(bot, draft_id, drafts[draft_id], label="Черновик «Герой дня»")
+    except Exception as exc:
+        logger.exception("Ошибка генерации Героя дня")
+        await bot.send_message(ADMIN_ID, f"⚠️ Ошибка при сборке Героя дня: {exc}")
+
+
+async def send_matches_draft(bot: Bot) -> None:
+    matches = await fetch_pro_matches(limit=4)
+    if not matches:
+        await bot.send_message(ADMIN_ID, "⚠️ Не удалось загрузить свежие матчи про-сцены.")
+        return
+
+    lines = []
+    for m in matches:
+        r_mark = "🏆 " if m["winner"] == m["radiant"] else ""
+        d_mark = "🏆 " if m["winner"] == m["dire"] else ""
+        lines.append(
+            f"▪️ <b>{r_mark}{html.escape(m['radiant'])}</b> {m['radiant_score']} : {m['dire_score']} "
+            f"<b>{d_mark}{html.escape(m['dire'])}</b> ({m['duration_min']} мин)\n"
+            f"   <i>{html.escape(m['league'])}</i>"
+        )
+
+    top_match = matches[0]
+    card_path = build_news_card(
+        headline=f"{top_match['radiant']} vs {top_match['dire']} — свежие итоги про-сцены",
+        tag="ПРО-СЦЕНА",
+    )
+
+    caption = (
+        f"🏆 <b>Свежие результаты матчей про-сцены Dota 2</b>\n\n"
+        + "\n\n".join(lines)
+        + f"\n\n💬 За какой матч болели? Пишите в комментарии 👇\n\n"
+        f"#киберспорт\n"
+        f"{CHANNEL_SIGNATURE}"
+    )
+
+    draft_id = uuid.uuid4().hex[:10]
+    drafts = _load_drafts()
+    drafts[draft_id] = {
+        "type": "photo",
+        "photo_path": str(card_path),
+        "caption": caption,
+        "parse_mode": "HTML",
+        "source_kind": "matches",
+    }
+    _save_drafts(drafts)
+    await _send_draft_preview(bot, draft_id, drafts[draft_id], label="Черновик матчей")
+
+
 async def send_meme_draft(bot: Bot) -> None:
     meme = await fetch_fresh_meme()
     if not meme:
-        await bot.send_message(
-            ADMIN_ID,
-            "⚠️ Не удалось найти новый мем прямо сейчас (источники временно недоступны или всё уже было). Попробуйте ещё раз чуть позже.",
-        )
+        await bot.send_message(ADMIN_ID, "⚠️ Не удалось найти новый мем прямо сейчас. Попробуйте ещё раз чуть позже.")
         return
 
     hint = (meme.get("caption_hint") or "").strip()
-    lead = f"😂 {hint}\n\n" if hint else "😂 Жиза пабликов Dota 2\n\n"
-    caption = f"{lead}#мемы\n⚡ Dota Pulse ({CHANNEL_ID})"
+    lead = f"😂 {html.escape(hint)}\n\n" if hint else "😂 Жиза пабликов Dota 2\n\n"
+    caption = f"{lead}#мемы\n{CHANNEL_SIGNATURE}"
 
     draft_id = uuid.uuid4().hex[:10]
     drafts = _load_drafts()
@@ -207,9 +364,9 @@ async def send_meme_draft(bot: Bot) -> None:
         "photo_path": str(meme["image_path"]),
         "caption": caption,
         "parse_mode": "HTML",
+        "source_kind": "meme",
     }
     _save_drafts(drafts)
-
     await _send_draft_preview(bot, draft_id, drafts[draft_id], label="Черновик мема")
 
 
@@ -221,10 +378,51 @@ async def send_poll_draft(bot: Bot) -> None:
         "type": "poll",
         "question": poll["question"],
         "options": poll["options"],
+        "source_kind": "poll",
     }
     _save_drafts(drafts)
+    await _send_draft_preview(bot, draft_id, drafts[draft_id], label="Черновик опроса")
 
-    await _send_draft_preview(bot, draft_id, drafts[draft_id], label="Черновик")
+
+async def send_quiz_draft(bot: Bot) -> None:
+    quiz = get_next_quiz()
+    draft_id = uuid.uuid4().hex[:10]
+    drafts = _load_drafts()
+    drafts[draft_id] = {
+        "type": "quiz",
+        "question": quiz["question"],
+        "options": quiz["options"],
+        "correct_option_id": quiz["correct_option_id"],
+        "explanation": quiz.get("explanation", ""),
+        "source_kind": "quiz",
+    }
+    _save_drafts(drafts)
+    await _send_draft_preview(bot, draft_id, drafts[draft_id], label="Черновик викторины")
+
+
+async def monitor_valve_patches(bot: Bot) -> None:
+    patch = await check_new_valve_patch(seed_only=False)
+    if not patch:
+        return
+    card_path = build_news_card(headline=patch["title"], tag="ПАТЧ DOTA 2")
+    caption = (
+        f"🚨 <b>МОЛНИЯ: Вышло обновление Dota 2!</b>\n\n"
+        f"<b>{html.escape(patch['title'])}</b>\n\n"
+        f"{html.escape(patch['summary'])}\n\n"
+        f"💬 Как вам изменения? Пишите в комментарии 👇\n\n"
+        f"#патчи\n"
+        f"{CHANNEL_SIGNATURE}"
+    )
+    draft_id = uuid.uuid4().hex[:10]
+    drafts = _load_drafts()
+    drafts[draft_id] = {
+        "type": "photo",
+        "photo_path": str(card_path),
+        "caption": caption,
+        "parse_mode": "HTML",
+    }
+    _save_drafts(drafts)
+    await _send_draft_preview(bot, draft_id, drafts[draft_id], label="🚨 СРОЧНЫЙ ЧЕРНОВИК ПАТЧА")
 
 
 # --- Команды администратора ---
@@ -236,21 +434,28 @@ async def cmd_start(message: Message) -> None:
         return
 
     await message.answer(
-        f"⚡ <b>Dota Pulse Bot v2 запущен!</b>\n\n"
+        f"⚡ <b>Dota Pulse Bot v3 запущен!</b>\n\n"
         f"Канал: <code>{CHANNEL_ID}</code>\n"
         f"Расписание черновиков ({TIMEZONE}):\n"
-        f"• <b>{NEWS_HOUR:02d}:00</b> — свежая новость с фирменной карточкой\n"
-        f"• <b>{META_HOUR:02d}:00</b> — карточка меты (официальные арты Dota 2)\n"
-        f"• <b>{MEME_HOUR:02d}:00</b> — свежий мем из Dota-каналов / Reddit\n"
-        f"• <b>{POLL_HOUR:02d}:00</b> — нативный опрос\n\n"
-        f"<b>Ручные команды:</b>\n"
-        f"/news — новость с карточкой сейчас\n"
-        f"/meta — карточка меты сейчас\n"
-        f"/meme — найти свежий Dota-мем сейчас\n"
-        f"/poll — черновик опроса сейчас\n"
+        f"• <b>{NEWS_HOUR:02d}:00</b> — новость с карточкой\n"
+        f"• <b>{META_HOUR:02d}:00</b> — топ-3 меты\n"
+        f"• <b>{MEME_HOUR:02d}:00</b> — свежий Dota-мем\n"
+        f"• <b>{POLL_HOUR:02d}:00</b> — опрос\n"
+        f"• <b>каждый час</b> — авто-монитор новых патчей Valve 🚨\n\n"
+        f"<b>Команды:</b>\n"
+        f"/news — новость с фирменной карточкой\n"
+        f"/meta — топ-3 героя для апа ММР\n"
+        f"/antimeta — анти-мета (кого не пикать)\n"
+        f"/hero — герой дня + рабочий билд\n"
+        f"/matches — свежие итоги про-матчей\n"
+        f"/meme — свежий мем Dota 2\n"
+        f"/poll — нативный опрос\n"
+        f"/quiz — нативная викторина\n"
         f"/status — статус бота\n"
-        f"/cancel — отменить режим редактирования",
+        f"/cancel — отменить редактирование\n\n"
+        f"💡 <b>Авто-оформитель:</b> просто скиньте боту любое фото, видео, гифку или текст — он сам добавит подпись {CHANNEL_SIGNATURE} и кнопки публикации!",
         parse_mode="HTML",
+        disable_web_page_preview=True,
     )
 
 
@@ -260,9 +465,10 @@ async def cmd_status(message: Message) -> None:
         return
     drafts = _load_drafts()
     await message.answer(
-        f"✅ Бот работает в штатном режиме (v2).\n"
+        f"✅ Бот работает в штатном режиме (v3).\n"
         f"Канал: <code>{CHANNEL_ID}</code>\n"
-        f"Черновиков в ожидании: <b>{len(drafts)}</b>",
+        f"Черновиков в ожидании: <b>{len(drafts)}</b>\n"
+        f"Монитор патчей Valve: <b>активен</b> 🚨",
         parse_mode="HTML",
     )
 
@@ -281,7 +487,7 @@ async def cmd_cancel(message: Message) -> None:
 async def cmd_news(message: Message, bot: Bot) -> None:
     if not _is_admin(message.from_user.id):
         return
-    await message.answer("⏳ Ищу свежую новость Dota 2 и собираю фирменную карточку...")
+    await message.answer("⏳ Ищу свежую новость Dota 2 и собираю карточку...")
     await send_news_draft(bot)
 
 
@@ -289,15 +495,39 @@ async def cmd_news(message: Message, bot: Bot) -> None:
 async def cmd_meta(message: Message, bot: Bot) -> None:
     if not _is_admin(message.from_user.id):
         return
-    await message.answer("⏳ Загружаю статистику OpenDota и собираю карточку из официальных артов...")
+    await message.answer("⏳ Собираю карточку Топ-3 меты...")
     await send_meta_draft(bot)
+
+
+@dp.message(Command("antimeta"))
+async def cmd_antimeta(message: Message, bot: Bot) -> None:
+    if not _is_admin(message.from_user.id):
+        return
+    await message.answer("⏳ Собираю карточку Анти-меты...")
+    await send_antimeta_draft(bot)
+
+
+@dp.message(Command("hero"))
+async def cmd_hero(message: Message, bot: Bot) -> None:
+    if not _is_admin(message.from_user.id):
+        return
+    await message.answer("⏳ Загружаю Героя дня и его популярный билд...")
+    await send_hero_day_draft(bot)
+
+
+@dp.message(Command("matches"))
+async def cmd_matches(message: Message, bot: Bot) -> None:
+    if not _is_admin(message.from_user.id):
+        return
+    await message.answer("⏳ Загружаю свежие матчи про-сцены...")
+    await send_matches_draft(bot)
 
 
 @dp.message(Command("meme"))
 async def cmd_meme(message: Message, bot: Bot) -> None:
     if not _is_admin(message.from_user.id):
         return
-    await message.answer("⏳ Ищу свежий Dota 2 мем в открытых каналах и на Reddit...")
+    await message.answer("⏳ Ищу свежий Dota 2 мем...")
     await send_meme_draft(bot)
 
 
@@ -308,76 +538,179 @@ async def cmd_poll(message: Message, bot: Bot) -> None:
     await send_poll_draft(bot)
 
 
-# --- Приём нового текста / фото при редактировании черновика ---
-
-@dp.message(F.photo | F.text)
-async def handle_edit_input(message: Message, bot: Bot) -> None:
+@dp.message(Command("quiz"))
+async def cmd_quiz(message: Message, bot: Bot) -> None:
     if not _is_admin(message.from_user.id):
+        return
+    await send_quiz_draft(bot)
+
+
+# --- Редактирование ИЛИ авто-оформитель своих постов ---
+
+@dp.message(F.photo | F.video | F.animation | F.text)
+async def handle_admin_media_or_edit(message: Message, bot: Bot) -> None:
+    if not _is_admin(message.from_user.id):
+        return
+    # Игнорируем неизвестные слэш-команды
+    if message.text and message.text.startswith("/"):
         return
 
     draft_id = EDITING_DRAFT.get(message.from_user.id)
-    if not draft_id:
-        return
 
-    drafts = _load_drafts()
-    draft = drafts.get(draft_id)
-    if not draft:
-        EDITING_DRAFT.pop(message.from_user.id, None)
-        await message.answer("⚠️ Этот черновик уже удалён или опубликован.")
-        return
-
-    dtype = draft["type"]
-
-    if dtype == "poll":
-        raw = (message.text or "").strip()
-        lines = [ln.strip() for ln in raw.splitlines() if ln.strip()]
-        if len(lines) < 3:
-            await message.answer(
-                "⚠️ Для опроса отправьте минимум 3 строки:\n"
-                "1-я строка — вопрос\n"
-                "2-я и далее — варианты ответа (от 2 до 10).\n"
-                "Или /cancel для отмены."
-            )
+    # 1. Если админ сейчас редактирует существующий черновик
+    if draft_id:
+        drafts = _load_drafts()
+        draft = drafts.get(draft_id)
+        if not draft:
+            EDITING_DRAFT.pop(message.from_user.id, None)
+            await message.answer("⚠️ Этот черновик уже удалён или опубликован.")
             return
-        draft["question"] = lines[0][:255]
-        draft["options"] = [opt[:100] for opt in lines[1:11]]
 
-    elif dtype == "photo":
-        # Можно прислать новое фото (с подписью или без) либо только новый текст подписи
-        if message.photo:
-            file_info = await bot.get_file(message.photo[-1].file_id)
-            new_path = MEDIA_DIR / f"custom_{uuid.uuid4().hex[:8]}.jpg"
-            await bot.download_file(file_info.file_path, destination=new_path)
-            draft["photo_path"] = str(new_path)
-            if message.caption:
-                draft["caption"] = message.caption
-                draft["parse_mode"] = None
-        elif message.text:
-            draft["caption"] = message.text
-            draft["parse_mode"] = None
+        dtype = draft["type"]
+        if dtype in ("poll", "quiz"):
+            raw = (message.text or "").strip()
+            lines = [ln.strip() for ln in raw.splitlines() if ln.strip()]
+            if len(lines) < 3:
+                await message.answer(
+                    "⚠️ Отправьте минимум 3 строки:\n"
+                    "1-я строка — вопрос\n"
+                    "2-я и далее — варианты ответа (от 2 до 10).\n"
+                    "Для отмены нажмите /cancel"
+                )
+                return
+            draft["question"] = lines[0][:255]
+            draft["options"] = [opt[:100] for opt in lines[1:11]]
+            if dtype == "quiz" and draft.get("correct_option_id", 0) >= len(draft["options"]):
+                draft["correct_option_id"] = 0
 
-    elif dtype == "text":
-        if message.photo:
-            file_info = await bot.get_file(message.photo[-1].file_id)
-            new_path = MEDIA_DIR / f"custom_{uuid.uuid4().hex[:8]}.jpg"
-            await bot.download_file(file_info.file_path, destination=new_path)
-            draft["type"] = "photo"
-            draft["photo_path"] = str(new_path)
-            draft["caption"] = message.caption or draft.get("text", "")
-            draft["parse_mode"] = None
-        elif message.text:
-            draft["text"] = message.text
-            draft["parse_mode"] = None
+        elif dtype in ("photo", "video", "animation"):
+            if message.photo:
+                file_info = await bot.get_file(message.photo[-1].file_id)
+                new_path = MEDIA_DIR / f"custom_{uuid.uuid4().hex[:8]}.jpg"
+                await bot.download_file(file_info.file_path, destination=new_path)
+                draft["type"] = "photo"
+                draft["photo_path"] = str(new_path)
+                draft.pop("file_id", None)
+                if message.caption:
+                    draft["caption"] = _append_signature(html.escape(message.caption))
+                    draft["parse_mode"] = "HTML"
+            elif message.video:
+                draft["type"] = "video"
+                draft["file_id"] = message.video.file_id
+                if message.caption:
+                    draft["caption"] = _append_signature(html.escape(message.caption))
+                    draft["parse_mode"] = "HTML"
+            elif message.animation:
+                draft["type"] = "animation"
+                draft["file_id"] = message.animation.file_id
+                if message.caption:
+                    draft["caption"] = _append_signature(html.escape(message.caption))
+                    draft["parse_mode"] = "HTML"
+            elif message.text:
+                draft["caption"] = _append_signature(html.escape(message.text))
+                draft["parse_mode"] = "HTML"
 
-    drafts[draft_id] = draft
+        elif dtype == "text":
+            if message.photo:
+                file_info = await bot.get_file(message.photo[-1].file_id)
+                new_path = MEDIA_DIR / f"custom_{uuid.uuid4().hex[:8]}.jpg"
+                await bot.download_file(file_info.file_path, destination=new_path)
+                draft["type"] = "photo"
+                draft["photo_path"] = str(new_path)
+                draft["caption"] = _append_signature(html.escape(message.caption or draft.get("text", "")))
+                draft["parse_mode"] = "HTML"
+            elif message.text:
+                draft["text"] = _append_signature(html.escape(message.text))
+                draft["parse_mode"] = "HTML"
+
+        drafts[draft_id] = draft
+        _save_drafts(drafts)
+        EDITING_DRAFT.pop(message.from_user.id, None)
+
+        await message.answer("✅ Черновик обновлён!")
+        await _send_draft_preview(bot, draft_id, draft, label="Обновлённый черновик")
+        return
+
+    # 2. Авто-оформитель: админ просто скинул своё фото/видео/гифку/текст для канала
+    new_id = uuid.uuid4().hex[:10]
+    drafts = _load_drafts()
+
+    if message.photo:
+        caption = _append_signature(html.escape(message.caption or ""))
+        drafts[new_id] = {
+            "type": "photo",
+            "file_id": message.photo[-1].file_id,
+            "caption": caption,
+            "parse_mode": "HTML",
+        }
+    elif message.video:
+        caption = _append_signature(html.escape(message.caption or ""))
+        drafts[new_id] = {
+            "type": "video",
+            "file_id": message.video.file_id,
+            "caption": caption,
+            "parse_mode": "HTML",
+        }
+    elif message.animation:
+        caption = _append_signature(html.escape(message.caption or ""))
+        drafts[new_id] = {
+            "type": "animation",
+            "file_id": message.animation.file_id,
+            "caption": caption,
+            "parse_mode": "HTML",
+        }
+    elif message.text:
+        text = _append_signature(html.escape(message.text))
+        drafts[new_id] = {
+            "type": "text",
+            "text": text,
+            "parse_mode": "HTML",
+        }
+    else:
+        return
+
     _save_drafts(drafts)
-    EDITING_DRAFT.pop(message.from_user.id, None)
-
-    await message.answer("✅ Черновик обновлён! Вот новый вид поста:")
-    await _send_draft_preview(bot, draft_id, draft, label="Обновлённый черновик")
+    await _send_draft_preview(bot, new_id, drafts[new_id], label="Ваш пост готов")
 
 
-# --- Кнопки модерации в личке ---
+# --- Кнопки модерации ---
+
+@dp.callback_query(F.data.startswith("regen:"))
+async def cb_regen(callback: CallbackQuery, bot: Bot) -> None:
+    if not _is_admin(callback.from_user.id):
+        await callback.answer("Нет доступа", show_alert=True)
+        return
+
+    draft_id = callback.data.split(":", 1)[1]
+    drafts = _load_drafts()
+    draft = drafts.pop(draft_id, None)
+    _save_drafts(drafts)
+
+    if EDITING_DRAFT.get(callback.from_user.id) == draft_id:
+        EDITING_DRAFT.pop(callback.from_user.id, None)
+
+    await callback.message.edit_reply_markup(reply_markup=None)
+    if not draft or not draft.get("source_kind"):
+        await callback.answer("Невозможно перегенерировать этот черновик.", show_alert=True)
+        return
+
+    kind = draft["source_kind"]
+    await callback.answer("🔄 Ищу другой вариант...")
+
+    generators = {
+        "news": send_news_draft,
+        "meta": send_meta_draft,
+        "antimeta": send_antimeta_draft,
+        "hero": send_hero_day_draft,
+        "matches": send_matches_draft,
+        "meme": send_meme_draft,
+        "poll": send_poll_draft,
+        "quiz": send_quiz_draft,
+    }
+    fn = generators.get(kind)
+    if fn:
+        await fn(bot)
+
 
 @dp.callback_query(F.data.startswith("edit:"))
 async def cb_edit(callback: CallbackQuery) -> None:
@@ -395,10 +728,10 @@ async def cb_edit(callback: CallbackQuery) -> None:
     EDITING_DRAFT[callback.from_user.id] = draft_id
     await callback.answer("Режим редактирования включён")
 
-    if draft["type"] == "poll":
+    if draft["type"] in ("poll", "quiz"):
         hint = (
-            "✏️ <b>Редактирование опроса</b>\n\n"
-            "Отправьте новый опрос одним сообщением:\n"
+            "✏️ <b>Редактирование опроса / викторины</b>\n\n"
+            "Отправьте одним сообщением:\n"
             "• 1-я строка — вопрос\n"
             "• следующие строки — варианты ответа\n\n"
             "Для отмены нажмите /cancel"
@@ -407,8 +740,8 @@ async def cb_edit(callback: CallbackQuery) -> None:
         hint = (
             "✏️ <b>Редактирование поста</b>\n\n"
             "Отправьте в ответ:\n"
-            "• <b>новый текст</b> (заменит подпись, картинка останется), или\n"
-            "• <b>новую картинку</b> (можно сразу с подписью).\n\n"
+            "• <b>новый текст</b> (подпись ⚡ Dota Pulse добавится сама), или\n"
+            "• <b>новое фото / видео</b> (можно сразу с подписью).\n\n"
             "Для отмены нажмите /cancel"
         )
     await callback.message.reply(hint, parse_mode="HTML")
@@ -432,28 +765,58 @@ async def cb_publish(callback: CallbackQuery, bot: Bot) -> None:
 
     try:
         pm = draft.get("parse_mode")
-        if draft["type"] == "text":
-            await bot.send_message(CHANNEL_ID, text=draft["text"], parse_mode=pm)
-        elif draft["type"] == "photo":
-            photo_path = Path(draft["photo_path"])
+        dtype = draft["type"]
+        if dtype == "text":
+            await bot.send_message(
+                CHANNEL_ID,
+                text=draft["text"],
+                parse_mode=pm,
+                disable_web_page_preview=True,
+            )
+        elif dtype == "photo":
+            photo_src = draft.get("file_id") or FSInputFile(Path(draft["photo_path"]))
             await bot.send_photo(
                 CHANNEL_ID,
-                photo=FSInputFile(photo_path),
+                photo=photo_src,
                 caption=draft.get("caption", ""),
                 parse_mode=pm,
             )
-        elif draft["type"] == "poll":
+        elif dtype == "video":
+            await bot.send_video(
+                CHANNEL_ID,
+                video=draft["file_id"],
+                caption=draft.get("caption", ""),
+                parse_mode=pm,
+            )
+        elif dtype == "animation":
+            await bot.send_animation(
+                CHANNEL_ID,
+                animation=draft["file_id"],
+                caption=draft.get("caption", ""),
+                parse_mode=pm,
+            )
+        elif dtype == "poll":
             await bot.send_poll(
                 CHANNEL_ID,
                 question=draft["question"],
                 options=draft["options"],
                 is_anonymous=True,
             )
+        elif dtype == "quiz":
+            await bot.send_poll(
+                CHANNEL_ID,
+                question=draft["question"],
+                options=draft["options"],
+                type="quiz",
+                correct_option_id=draft.get("correct_option_id", 0),
+                explanation=draft.get("explanation") or None,
+                is_anonymous=True,
+            )
 
         _save_drafts(drafts)
         await callback.message.edit_reply_markup(reply_markup=None)
         await callback.answer("✅ Опубликовано в канал!", show_alert=False)
-        await callback.message.reply(f"✅ Опубликовано в {CHANNEL_ID}!")
+        await callback.message.reply("✅ Опубликовано!")
     except Exception as exc:
         logger.exception("Ошибка публикации в канал")
         await callback.answer(f"Ошибка: {exc}", show_alert=True)
@@ -487,14 +850,18 @@ async def main() -> None:
     bot = Bot(token=BOT_TOKEN)
     tz = pytz.timezone(TIMEZONE)
 
+    # При первом старте запоминаем текущие патчи Valve, чтобы слать только новые
+    await check_new_valve_patch(seed_only=True)
+
     scheduler = AsyncIOScheduler(timezone=tz)
     scheduler.add_job(send_news_draft, CronTrigger(hour=NEWS_HOUR, minute=0, timezone=tz), args=[bot])
     scheduler.add_job(send_meta_draft, CronTrigger(hour=META_HOUR, minute=0, timezone=tz), args=[bot])
     scheduler.add_job(send_meme_draft, CronTrigger(hour=MEME_HOUR, minute=0, timezone=tz), args=[bot])
     scheduler.add_job(send_poll_draft, CronTrigger(hour=POLL_HOUR, minute=0, timezone=tz), args=[bot])
+    scheduler.add_job(monitor_valve_patches, IntervalTrigger(minutes=PATCH_CHECK_MINUTES), args=[bot])
     scheduler.start()
 
-    logger.info("Dota Pulse Bot v2 started. Channel=%s, Admin=%s, TZ=%s", CHANNEL_ID, ADMIN_ID, TIMEZONE)
+    logger.info("Dota Pulse Bot v3 started. Channel=%s, Admin=%s, TZ=%s", CHANNEL_ID, ADMIN_ID, TIMEZONE)
     await dp.start_polling(bot)
 
 

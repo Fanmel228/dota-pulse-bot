@@ -9,33 +9,38 @@ from typing import Optional
 import aiohttp
 import feedparser
 
-from config import CACHE_DIR, DATA_DIR, MEDIA_DIR
+from config import CACHE_DIR, DATA_DIR, ITEM_CACHE_DIR, MEDIA_DIR
 
 STATE_FILE = DATA_DIR / "state.json"
+ITEMS_CONST_FILE = DATA_DIR / "items_const.json"
 
 HERO_CROP_URL = "https://cdn.cloudflare.steamstatic.com/apps/dota2/images/dota_react/heroes/crops/{short_name}.png"
+ITEM_ICON_URL = "https://cdn.cloudflare.steamstatic.com/apps/dota2/images/dota_react/items/{item_key}.png"
 OPENDOTA_HERO_STATS = "https://api.opendota.com/api/heroStats"
+OPENDOTA_HERO_ITEMS = "https://api.opendota.com/api/heroes/{hero_id}/itemPopularity"
+OPENDOTA_ITEMS_CONST = "https://api.opendota.com/api/constants/items"
+OPENDOTA_PRO_MATCHES = "https://api.opendota.com/api/proMatches"
 STEAM_DOTA_NEWS = "https://api.steampowered.com/ISteamNews/GetNewsForApp/v2/?appid=570&count=12&maxlength=500"
+STEAM_DOTA_PATCHES = "https://api.steampowered.com/ISteamNews/GetNewsForApp/v2/?appid=570&count=5&maxlength=600&feeds=steam_community_announcements"
 
 RSS_FEEDS = [
     "https://www.cybersport.ru/rss/dota-2",
     "https://dota2.ru/rss/news/",
 ]
 
-# Открытые Telegram-каналы с Dota 2 мемами (проверенные живые каналы, парсится t.me/s/<username>)
+# Проверенные живые Telegram-каналы с Dota 2 мемами
 MEME_TG_CHANNELS = [
     "dota_2_mem",
     "roflodota",
     "dota_memy2",
 ]
 
-# Публичный Meme API по сабреддитам Dota 2 (работает стабильно с облачных серверов)
+# Фолбэк — стабильный Meme API по сабреддитам Dota 2
 MEME_API_URLS = [
     "https://meme-api.com/gimme/dota2memes/10",
     "https://meme-api.com/gimme/DotA2/10",
 ]
 
-# Уточнённые роли популярных героев (полностью на русском)
 ROLE_OVERRIDES = {
     "abaddon": "ОФФЛЕЙН / САППОРТ",
     "visage": "МИД / ОФФЛЕЙН",
@@ -72,6 +77,13 @@ ROLE_OVERRIDES = {
     "void_spirit": "МИД  •  ПОЗ. 2",
     "queenofpain": "МИД  •  ПОЗ. 2",
     "puck": "МИД  •  ПОЗ. 2",
+    "batrider": "ОФФЛЕЙН / МИД",
+    "chen": "САППОРТ  •  ПОЗ. 5",
+    "io": "САППОРТ  •  ПОЗ. 5",
+    "oracle": "САППОРТ  •  ПОЗ. 5",
+    "earth_spirit": "РОУМ / МИД",
+    "morphling": "КЕРРИ  •  ПОЗ. 1",
+    "lone_druid": "МИД / КЕРРИ",
 }
 
 POLL_POOL = [
@@ -89,25 +101,25 @@ POLL_POOL = [
     {
         "question": "⚔️ Какая позиция сейчас самая сложная для апа ММР в соло?",
         "options": [
-            "Керри (Pos 1)",
-            "Мидер (Pos 2)",
-            "Оффлейнер (Pos 3)",
-            "Четвёрка (Pos 4)",
-            "Пятёрка (Pos 5)",
+            "Керри (Поз. 1)",
+            "Мидер (Поз. 2)",
+            "Оффлейнер (Поз. 3)",
+            "Четвёрка (Поз. 4)",
+            "Пятёрка (Поз. 5)",
         ],
     },
     {
-        "question": "🔥 За кого больше всего бесит играть на линии в этом патче?",
+        "question": "🔥 Что больше всего бесит в пабликах в этом патче?",
         "options": [
-            "За пассивного саппорта, который стоит за спиной",
-            "За керри, который не умеет добивать крипов",
-            "За мидера, который не даёт СС и не приходит на ганг",
-            "За лесника с первой минуты",
+            "Пассивный саппорт, который стоит за спиной",
+            "Керри, который не умеет добивать крипов",
+            "Мидер без СС и без гангов",
+            "Лесник с первой минуты",
             "Я сам(а) причина тильта команды 😎",
         ],
     },
     {
-        "question": "🏆 Какой формат турниров по Dota 2 тебе нравится больше?",
+        "question": "🏆 Какой формат турниров по Dota 2 нравится больше?",
         "options": [
             "Классический The International со стадионом",
             "Крупные LAN-ивенты (ESL / DreamLeague / EWC)",
@@ -127,6 +139,66 @@ POLL_POOL = [
     },
 ]
 
+QUIZ_POOL = [
+    {
+        "question": "🧠 Викторина: какой герой может переродиться после смерти без Aegis благодаря ультимейту?",
+        "options": ["Abaddon", "Wraith King", "Undying", "Pugna"],
+        "correct_option_id": 1,
+        "explanation": "Ультимейт Reincarnation у Wraith King воскрешает его на том же месте и замедляет врагов вокруг!",
+    },
+    {
+        "question": "🧠 Викторина: какой предмет полностью снимает большинство негативных эффектов и даёт неуязвимость к дебаффам?",
+        "options": ["Manta Style", "Linken's Sphere", "Black King Bar", "Lotus Orb"],
+        "correct_option_id": 2,
+        "explanation": "Black King Bar (BKB) — главный предмет для защиты от контроля и магического урона в драке.",
+    },
+    {
+        "question": "🧠 Викторина: у какого героя ультимейт позволяет украсть последнюю применённую способность врага?",
+        "options": ["Morphling", "Rubick", "Silencer", "Oracle"],
+        "correct_option_id": 1,
+        "explanation": "Spell Steal у Rubick крадёт последний использованный скилл вражеского героя.",
+    },
+    {
+        "question": "🧠 Викторина: на какой минуте в обычном матче Dota 2 впервые появляется Руна Мудрости?",
+        "options": ["На 5-й минуте", "На 7-й минуте", "На 10-й минуте", "На 3-й минуте"],
+        "correct_option_id": 1,
+        "explanation": "Руна Мудрости (Wisdom Rune) появляется каждые 7 минут — на 7:00, 14:00, 21:00 и далее.",
+    },
+    {
+        "question": "🧠 Викторина: какой предмет собирается из Demon Edge и Sacred Relic?",
+        "options": ["Daedalus", "Divine Rapier", "Monkey King Bar", "Abyssal Blade"],
+        "correct_option_id": 1,
+        "explanation": "Divine Rapier (350 урона) собирается из Sacred Relic + Demon Edge и выпадает при смерти!",
+    },
+    {
+        "question": "🧠 Викторина: кто из героев может утащить врага на лассо через всю драку?",
+        "options": ["Pudge", "Batrider", "Magnus", "Clockwerk"],
+        "correct_option_id": 1,
+        "explanation": "Flaming Lasso у Batrider связывает врага и позволяет утащить его прямо в свою команду.",
+    },
+    {
+        "question": "🧠 Викторина: сколько длится Aegis of the Immortal в инвентаре до исчезновения?",
+        "options": ["3 минуты", "4 минуты", "5 минут", "6 минут"],
+        "correct_option_id": 2,
+        "explanation": "Aegis действует ровно 5 минут, после чего исчезает и полностью восстанавливает здоровье и ману владельцу.",
+    },
+    {
+        "question": "🧠 Викторина: какая команда первой в истории выиграла The International два раза подряд?",
+        "options": ["Team Spirit", "OG", "Team Liquid", "Natus Vincere"],
+        "correct_option_id": 1,
+        "explanation": "OG стали двукратными чемпионами подряд на TI8 (2018) и TI9 (2019).",
+    },
+]
+
+# Служебные дешёвые расходники, которые не показываем в финальном билде Героя дня
+SKIP_BUILD_ITEMS = {
+    "tango", "flask", "clarity", "enchanted_mango", "branches", "faerie_fire",
+    "ward_observer", "ward_sentry", "ward_dispenser", "smoke_of_deceit", "dust",
+    "tpscroll", "magic_stick", "magic_wand", "quelling_blade", "circlet",
+    "slippers", "mantle", "gauntlets", "wind_lace", "boots", "infused_raindrop",
+    "blood_grenade", "aghanims_shard",
+}
+
 
 def _load_state() -> dict:
     if STATE_FILE.exists():
@@ -134,11 +206,19 @@ def _load_state() -> dict:
             data = json.loads(STATE_FILE.read_text(encoding="utf-8"))
             data.setdefault("seen_news", [])
             data.setdefault("seen_memes", [])
+            data.setdefault("seen_patches", [])
             data.setdefault("used_polls", [])
+            data.setdefault("used_quizzes", [])
             return data
         except Exception:
             pass
-    return {"seen_news": [], "seen_memes": [], "used_polls": []}
+    return {
+        "seen_news": [],
+        "seen_memes": [],
+        "seen_patches": [],
+        "used_polls": [],
+        "used_quizzes": [],
+    }
 
 
 def _save_state(state: dict) -> None:
@@ -148,7 +228,6 @@ def _save_state(state: dict) -> None:
 def _clean_html(text: str) -> str:
     text = html.unescape(text or "")
     text = re.sub(r"<[^>]+>", " ", text)
-    # Убираем любые чужие @теги и ссылки t.me
     text = re.sub(r"https?://\S+", "", text)
     text = re.sub(r"@\w+", "", text)
     text = re.sub(r"\s+", " ", text).strip()
@@ -164,7 +243,7 @@ def _is_mostly_english(text: str) -> bool:
 
 
 async def translate_to_ru(text: str) -> str:
-    """Переводит англоязычный текст на русский (имена героев и игровые термины остаются естественными)."""
+    """Переводит англоязычный текст на русский, сохраняя имена героев и термины."""
     if not text or not _is_mostly_english(text):
         return text
     try:
@@ -193,7 +272,7 @@ async def translate_to_ru(text: str) -> str:
 async def download_file(url: str, dest: Path, headers: Optional[dict] = None) -> Optional[Path]:
     if not url or not url.startswith("http"):
         return None
-    req_headers = {"User-Agent": "Mozilla/5.0 (compatible; DotaPulseBot/2.0)"}
+    req_headers = {"User-Agent": "Mozilla/5.0 (compatible; DotaPulseBot/3.0)"}
     if headers:
         req_headers.update(headers)
     try:
@@ -201,7 +280,7 @@ async def download_file(url: str, dest: Path, headers: Optional[dict] = None) ->
             async with session.get(url, timeout=aiohttp.ClientTimeout(total=18)) as resp:
                 if resp.status == 200:
                     data = await resp.read()
-                    if len(data) > 2500:
+                    if len(data) > 1000:
                         dest.write_bytes(data)
                         return dest
     except Exception:
@@ -210,7 +289,6 @@ async def download_file(url: str, dest: Path, headers: Optional[dict] = None) ->
 
 
 async def download_hero_crop(short_name: str) -> Optional[Path]:
-    """Скачивает и кэширует официальный арт героя с CDN Dota 2."""
     target = CACHE_DIR / f"{short_name}.png"
     if target.exists() and target.stat().st_size > 5000:
         return target
@@ -218,11 +296,15 @@ async def download_hero_crop(short_name: str) -> Optional[Path]:
     return await download_file(url, target)
 
 
-async def fetch_top_meta_heroes(limit: int = 3) -> list[dict]:
-    """
-    Берёт реальную статистику героев из OpenDota API (ранги Legend–Immortal)
-    и возвращает топ-3 героев по винрейту с официальными артами.
-    """
+async def download_item_icon(item_key: str) -> Optional[Path]:
+    target = ITEM_CACHE_DIR / f"{item_key}.png"
+    if target.exists() and target.stat().st_size > 500:
+        return target
+    url = ITEM_ICON_URL.format(item_key=item_key)
+    return await download_file(url, target)
+
+
+async def _fetch_all_scored_heroes() -> list[dict]:
     async with aiohttp.ClientSession() as session:
         async with session.get(OPENDOTA_HERO_STATS, timeout=aiohttp.ClientTimeout(total=20)) as resp:
             resp.raise_for_status()
@@ -251,29 +333,183 @@ async def fetch_top_meta_heroes(limit: int = 3) -> list[dict]:
 
         scored.append(
             {
+                "id": h.get("id"),
                 "localized_name": h.get("localized_name", short_name.title()),
                 "short_name": short_name,
                 "winrate": round(wr, 1),
                 "picks": picks,
                 "role_ru": role_ru,
-                "primary_attr": h.get("primary_attr", "all"),
             }
         )
+    return scored
 
+
+async def fetch_top_meta_heroes(limit: int = 3) -> list[dict]:
+    scored = await _fetch_all_scored_heroes()
     scored.sort(key=lambda x: x["winrate"], reverse=True)
     pool = scored[:10]
     selected = pool[:limit]
     if len(pool) >= limit + 2:
         selected = sorted(random.sample(pool[:8], limit), key=lambda x: x["winrate"], reverse=True)
-
     for hero in selected:
         hero["image_path"] = await download_hero_crop(hero["short_name"])
-
     return selected
 
 
+async def fetch_antimeta_heroes(limit: int = 3) -> list[dict]:
+    """Возвращает 3 героев с самым низким винрейтом на рангах Легенда–Титан."""
+    scored = await _fetch_all_scored_heroes()
+    scored.sort(key=lambda x: x["winrate"])
+    pool = scored[:10]
+    selected = pool[:limit]
+    if len(pool) >= limit + 2:
+        selected = sorted(random.sample(pool[:8], limit), key=lambda x: x["winrate"])
+    for hero in selected:
+        hero["image_path"] = await download_hero_crop(hero["short_name"])
+    return selected
+
+
+async def _get_items_id_map() -> dict[str, dict]:
+    """Кэширует словарь item_id -> {key, dname} из OpenDota."""
+    if ITEMS_CONST_FILE.exists() and ITEMS_CONST_FILE.stat().st_size > 5000:
+        try:
+            return json.loads(ITEMS_CONST_FILE.read_text(encoding="utf-8"))
+        except Exception:
+            pass
+    async with aiohttp.ClientSession() as session:
+        async with session.get(OPENDOTA_ITEMS_CONST, timeout=aiohttp.ClientTimeout(total=20)) as resp:
+            resp.raise_for_status()
+            raw = await resp.json()
+    id_map = {}
+    for key, info in raw.items():
+        iid = info.get("id")
+        if iid is not None:
+            id_map[str(iid)] = {"key": key, "dname": info.get("dname") or key.replace("_", " ").title()}
+    ITEMS_CONST_FILE.write_text(json.dumps(id_map, ensure_ascii=False), encoding="utf-8")
+    return id_map
+
+
+async def fetch_hero_of_the_day() -> Optional[dict]:
+    """Выбирает сильного метового героя и загружает его популярные предметы с официальными иконками."""
+    scored = await _fetch_all_scored_heroes()
+    scored.sort(key=lambda x: x["winrate"], reverse=True)
+    if not scored:
+        return None
+    hero = random.choice(scored[:14])
+    hero["image_path"] = await download_hero_crop(hero["short_name"])
+
+    id_map = await _get_items_id_map()
+    items_result = []
+    try:
+        async with aiohttp.ClientSession() as session:
+            url = OPENDOTA_HERO_ITEMS.format(hero_id=hero["id"])
+            async with session.get(url, timeout=aiohttp.ClientTimeout(total=15)) as resp:
+                if resp.status == 200:
+                    pop = await resp.json()
+                    combined: dict[str, int] = {}
+                    for stage in ("mid_game_items", "late_game_items"):
+                        for iid, cnt in (pop.get(stage) or {}).items():
+                            combined[str(iid)] = combined.get(str(iid), 0) + int(cnt)
+                    sorted_ids = sorted(combined.items(), key=lambda kv: kv[1], reverse=True)
+                    for iid, _ in sorted_ids:
+                        meta = id_map.get(iid)
+                        if not meta:
+                            continue
+                        key = meta["key"]
+                        if key in SKIP_BUILD_ITEMS or key.startswith("recipe_"):
+                            continue
+                        icon_path = await download_item_icon(key)
+                        if icon_path:
+                            items_result.append({"key": key, "dname": meta["dname"], "icon_path": icon_path})
+                        if len(items_result) >= 6:
+                            break
+    except Exception:
+        pass
+
+    hero["items"] = items_result
+    return hero
+
+
+async def fetch_pro_matches(limit: int = 4) -> list[dict]:
+    """Загружает последние завершённые матчи про-сцены из OpenDota."""
+    try:
+        async with aiohttp.ClientSession() as session:
+            async with session.get(OPENDOTA_PRO_MATCHES, timeout=aiohttp.ClientTimeout(total=15)) as resp:
+                if resp.status != 200:
+                    return []
+                raw = await resp.json()
+        matches = []
+        for m in raw:
+            r_name = (m.get("radiant_name") or "").strip()
+            d_name = (m.get("dire_name") or "").strip()
+            league = (m.get("league_name") or "").strip()
+            if not r_name or not d_name or not league:
+                continue
+            r_score = m.get("radiant_score", 0)
+            d_score = m.get("dire_score", 0)
+            winner = r_name if m.get("radiant_win") else d_name
+            dur_min = int((m.get("duration") or 0) // 60)
+            matches.append(
+                {
+                    "radiant": r_name,
+                    "dire": d_name,
+                    "radiant_score": r_score,
+                    "dire_score": d_score,
+                    "winner": winner,
+                    "league": league,
+                    "duration_min": dur_min,
+                }
+            )
+            if len(matches) >= limit:
+                break
+        return matches
+    except Exception:
+        return []
+
+
+async def check_new_valve_patch(seed_only: bool = False) -> Optional[dict]:
+    """Проверяет официальные анонсы / патчи Valve Dota 2. При seed_only запоминает текущие без алерта."""
+    state = _load_state()
+    seen = set(state.get("seen_patches", []))
+    try:
+        async with aiohttp.ClientSession(headers={"User-Agent": "Mozilla/5.0"}) as session:
+            async with session.get(STEAM_DOTA_PATCHES, timeout=aiohttp.ClientTimeout(total=12)) as resp:
+                if resp.status != 200:
+                    return None
+                data = await resp.json()
+            items = data.get("appnews", {}).get("newsitems", [])
+            if seed_only or not seen:
+                for it in items:
+                    gid = str(it.get("gid", ""))
+                    if gid:
+                        seen.add(gid)
+                state["seen_patches"] = list(seen)[-50:]
+                _save_state(state)
+                return None
+
+            for it in items:
+                gid = str(it.get("gid", ""))
+                if not gid or gid in seen:
+                    continue
+                seen.add(gid)
+                state["seen_patches"] = list(seen)[-50:]
+                _save_state(state)
+
+                raw_title = _clean_html(it.get("title", ""))
+                raw_body = _clean_html(it.get("contents", ""))[:360]
+                title_ru = await translate_to_ru(raw_title)
+                body_ru = await translate_to_ru(raw_body)
+                return {
+                    "title": title_ru,
+                    "summary": body_ru,
+                    "link": it.get("url", ""),
+                }
+    except Exception:
+        return None
+    return None
+
+
 def _extract_rss_image(entry) -> Optional[str]:
-    """Пытается вытащить реальную картинку новости из RSS-элемента."""
     for enc in entry.get("enclosures", []) or []:
         href = enc.get("href") or enc.get("url")
         if href and any(ext in href.lower() for ext in (".jpg", ".jpeg", ".png", ".webp", "image")):
@@ -294,7 +530,6 @@ def _extract_rss_image(entry) -> Optional[str]:
 
 
 async def _fetch_og_image(session: aiohttp.ClientSession, page_url: str) -> Optional[str]:
-    """Вытягивает og:image со страницы новости, если в RSS не было картинки."""
     if not page_url or not page_url.startswith("http"):
         return None
     try:
@@ -321,13 +556,11 @@ async def _fetch_og_image(session: aiohttp.ClientSession, page_url: str) -> Opti
 
 
 async def fetch_fresh_news() -> Optional[dict]:
-    """Ищет свежую неопубликованную новость по Dota 2 и скачивает её реальную картинку."""
     state = _load_state()
     seen = set(state.get("seen_news", []))
 
-    headers = {"User-Agent": "Mozilla/5.0 (compatible; DotaPulseBot/2.0)"}
+    headers = {"User-Agent": "Mozilla/5.0 (compatible; DotaPulseBot/3.0)"}
     async with aiohttp.ClientSession(headers=headers) as session:
-        # 1. Русскоязычные киберспортивные RSS
         for feed_url in RSS_FEEDS:
             try:
                 async with session.get(feed_url, timeout=aiohttp.ClientTimeout(total=12)) as resp:
@@ -357,13 +590,11 @@ async def fetch_fresh_news() -> Optional[dict]:
                         "title": title_ru,
                         "summary": summary_ru,
                         "link": link,
-                        "source": "Киберспорт Dota 2",
                         "image_path": img_path,
                     }
             except Exception:
                 continue
 
-        # 2. Фолбэк — официальные новости Dota 2 из Steam API
         try:
             async with session.get(STEAM_DOTA_NEWS, timeout=aiohttp.ClientTimeout(total=12)) as resp:
                 if resp.status == 200:
@@ -391,7 +622,6 @@ async def fetch_fresh_news() -> Optional[dict]:
                             "title": title_ru,
                             "summary": summary_ru,
                             "link": link,
-                            "source": "Новости Dota 2",
                             "image_path": img_path,
                         }
         except Exception:
@@ -401,12 +631,6 @@ async def fetch_fresh_news() -> Optional[dict]:
 
 
 async def fetch_fresh_meme() -> Optional[dict]:
-    """
-    Ищет свежий мем по Dota 2 (картинку) из:
-    1) открытых Telegram-каналов с Dota-мемами (t.me/s/<channel>)
-    2) Reddit (r/dota2memes, r/DotA2 Fluff)
-    Возвращает dict: {image_path, caption_hint, source}.
-    """
     state = _load_state()
     seen = set(state.get("seen_memes", []))
 
@@ -414,7 +638,6 @@ async def fetch_fresh_meme() -> Optional[dict]:
     candidates = []
 
     async with aiohttp.ClientSession(headers=headers) as session:
-        # 1. Публичные Telegram-каналы с мемами
         tg_channels = list(MEME_TG_CHANNELS)
         random.shuffle(tg_channels)
         for ch in tg_channels:
@@ -423,7 +646,6 @@ async def fetch_fresh_meme() -> Optional[dict]:
                     if resp.status != 200:
                         continue
                     page = await resp.text()
-                # Ищем блоки сообщений с фото
                 blocks = re.findall(
                     r'data-post="([^"]+)"(.*?)tgme_widget_message_footer',
                     page,
@@ -444,7 +666,6 @@ async def fetch_fresh_meme() -> Optional[dict]:
                         re.DOTALL,
                     )
                     caption_hint = _clean_html(txt_match.group(1)) if txt_match else ""
-                    # Пропускаем рекламу и посты со ссылками в самом тексте
                     if re.search(r"t\.me/|@\w+|erid|реклам|промокод|ставк|фрибет|подпис", caption_hint, re.IGNORECASE):
                         continue
                     if len(caption_hint) > 180:
@@ -454,7 +675,6 @@ async def fetch_fresh_meme() -> Optional[dict]:
                             "id": post_id,
                             "url": img_match.group(1),
                             "caption_hint": caption_hint,
-                            "source": f"TG @{ch}",
                         }
                     )
             except Exception:
@@ -462,7 +682,6 @@ async def fetch_fresh_meme() -> Optional[dict]:
             if len(candidates) >= 8:
                 break
 
-        # 2. Фолбэк — Meme API (r/dota2memes и r/DotA2)
         if not candidates:
             for api_url in MEME_API_URLS:
                 try:
@@ -482,7 +701,6 @@ async def fetch_fresh_meme() -> Optional[dict]:
                                 "id": pid,
                                 "url": url,
                                 "caption_hint": (item.get("title") or "")[:140],
-                                "source": f"Reddit r/{item.get('subreddit', 'DotA2')}",
                             }
                         )
                 except Exception:
@@ -506,7 +724,6 @@ async def fetch_fresh_meme() -> Optional[dict]:
 
 
 def get_next_poll() -> dict:
-    """Выбирает следующий опрос из пула без повторов подряд."""
     state = _load_state()
     used = state.get("used_polls", [])
     available = [i for i in range(len(POLL_POOL)) if i not in used]
@@ -518,3 +735,17 @@ def get_next_poll() -> dict:
     state["used_polls"] = used
     _save_state(state)
     return POLL_POOL[idx]
+
+
+def get_next_quiz() -> dict:
+    state = _load_state()
+    used = state.get("used_quizzes", [])
+    available = [i for i in range(len(QUIZ_POOL)) if i not in used]
+    if not available:
+        used = []
+        available = list(range(len(QUIZ_POOL)))
+    idx = random.choice(available)
+    used.append(idx)
+    state["used_quizzes"] = used
+    _save_state(state)
+    return QUIZ_POOL[idx]
