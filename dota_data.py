@@ -1,3 +1,4 @@
+import asyncio
 import html
 import json
 import random
@@ -745,6 +746,52 @@ async def find_match_highlight_url(team_a: str, team_b: str) -> Optional[str]:
                 return f"https://youtu.be/{m.group(1)}"
     except Exception:
         return None
+    return None
+
+
+async def cut_youtube_highlight(video_url: str, start_sec: int = 35, duration_sec: int = 25) -> Optional[Path]:
+    """
+    Скачивает и вырезает динамичный 25-сек отрывок хайлайта с YouTube через yt-dlp + ffmpeg.
+    При любой блокировке YouTube тихо возвращает None (бот переключится на карточку-фото).
+    """
+    if not video_url:
+        return None
+    out_path = MEDIA_DIR / f"hl_{uuid.uuid4().hex[:8]}.mp4"
+    end_sec = start_sec + duration_sec
+    section = f"*{start_sec}-{end_sec}"
+
+    cmd = [
+        "yt-dlp",
+        "--no-playlist",
+        "--quiet",
+        "--no-warnings",
+        "--extractor-args", "youtube:player_client=android,tv_embedded",
+        "-f", "best[height<=720][ext=mp4]/bestvideo[height<=720]+bestaudio/best[height<=720]",
+        "--merge-output-format", "mp4",
+        "--download-sections", section,
+        "--force-keyframes-at-cuts",
+        "--max-filesize", "25M",
+        "-o", str(out_path),
+        video_url,
+    ]
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            *cmd,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        await asyncio.wait_for(proc.communicate(), timeout=50)
+        if out_path.exists() and 40_000 < out_path.stat().st_size <= 30 * 1024 * 1024:
+            return out_path
+    except Exception:
+        pass
+
+    # Чистим временные/недокачанные файлы
+    for p in MEDIA_DIR.glob(f"{out_path.stem}*"):
+        try:
+            p.unlink()
+        except Exception:
+            pass
     return None
 
 

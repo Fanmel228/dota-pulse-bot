@@ -5,3 +5,4 @@ feedparser>=6.0.11
 Pillow>=10.4.0
 python-dotenv>=1.0.1
 pytz>=2024.1
+yt-dlp>=2025.1.15

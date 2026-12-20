@@ -1,8 +1,9 @@
 FROM python:3.12-slim
 
-# Устанавливаем шрифты DejaVu с поддержкой кириллицы для карточек Pillow
+# Устанавливаем шрифты DejaVu (кириллица для карточек) и ffmpeg (нарезка хайлайтов)
 RUN apt-get update && apt-get install -y --no-install-recommends \
     fonts-dejavu-core \
+    ffmpeg \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app

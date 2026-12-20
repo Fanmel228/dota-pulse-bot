@@ -41,6 +41,7 @@ from config import (
 )
 from dota_data import (
     check_new_valve_patch,
+    cut_youtube_highlight,
     fetch_antimeta_heroes,
     fetch_fresh_clip,
     fetch_fresh_meme,
@@ -386,16 +387,13 @@ async def send_matches_draft(bot: Bot) -> None:
 
     top_match = matches[0]
     hl_url = await find_match_highlight_url(top_match["radiant"], top_match["dire"])
+    hl_video = await cut_youtube_highlight(hl_url) if hl_url else None
+
     hl_block = (
-        f'\n\n🎬 <b>Хайлайты {html.escape(top_match["radiant"])} vs {html.escape(top_match["dire"])}:</b> '
-        f'<a href="{hl_url}">Смотреть нарезку на YouTube</a>'
+        f'\n\n🎬 <b>Полный хайлайт {html.escape(top_match["radiant"])} vs {html.escape(top_match["dire"])}:</b> '
+        f'<a href="{hl_url}">Смотреть на YouTube</a>'
         if hl_url
         else ""
-    )
-
-    card_path = build_news_card(
-        headline=f"{top_match['radiant']} vs {top_match['dire']} — свежие итоги про-сцены",
-        tag="ПРО-СЦЕНА",
     )
 
     caption = (
@@ -409,13 +407,26 @@ async def send_matches_draft(bot: Bot) -> None:
 
     draft_id = uuid.uuid4().hex[:10]
     drafts = _load_drafts()
-    drafts[draft_id] = {
-        "type": "photo",
-        "photo_path": str(card_path),
-        "caption": caption,
-        "parse_mode": "HTML",
-        "source_kind": "matches",
-    }
+    if hl_video:
+        drafts[draft_id] = {
+            "type": "video",
+            "video_path": str(hl_video),
+            "caption": caption,
+            "parse_mode": "HTML",
+            "source_kind": "matches",
+        }
+    else:
+        card_path = build_news_card(
+            headline=f"{top_match['radiant']} vs {top_match['dire']} — свежие итоги про-сцены",
+            tag="ПРО-СЦЕНА",
+        )
+        drafts[draft_id] = {
+            "type": "photo",
+            "photo_path": str(card_path),
+            "caption": caption,
+            "parse_mode": "HTML",
+            "source_kind": "matches",
+        }
     _save_drafts(drafts)
     await _send_draft_preview(bot, draft_id, drafts[draft_id], label="Черновик матчей")
 
