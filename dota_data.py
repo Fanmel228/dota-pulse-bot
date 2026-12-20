@@ -13,7 +13,7 @@ import feedparser
 from config import CACHE_DIR, DATA_DIR, ITEM_CACHE_DIR, MEDIA_DIR
 
 STATE_FILE = DATA_DIR / "state.json"
-ITEMS_CONST_FILE = DATA_DIR / "items_const.json"
+ITEMS_CONST_FILE = DATA_DIR / "items_const_v2.json"
 
 HERO_CROP_URL = "https://cdn.cloudflare.steamstatic.com/apps/dota2/images/dota_react/heroes/crops/{short_name}.png"
 ITEM_ICON_URL = "https://cdn.cloudflare.steamstatic.com/apps/dota2/images/dota_react/items/{item_key}.png"
@@ -191,13 +191,22 @@ QUIZ_POOL = [
     },
 ]
 
-# Служебные дешёвые расходники, которые не показываем в финальном билде Героя дня
+# Предметы без компонентов, которые всё равно считаются готовыми (например, Blink Dagger)
+ALLOWED_STANDALONE_ITEMS = {
+    "blink",
+    "ghost",
+    "gem",
+}
+
+# Дешёвые/расходные или промежуточные предметы, которые не показываем в финальном билде
 SKIP_BUILD_ITEMS = {
     "tango", "flask", "clarity", "enchanted_mango", "branches", "faerie_fire",
     "ward_observer", "ward_sentry", "ward_dispenser", "smoke_of_deceit", "dust",
     "tpscroll", "magic_stick", "magic_wand", "quelling_blade", "circlet",
     "slippers", "mantle", "gauntlets", "wind_lace", "boots", "infused_raindrop",
-    "blood_grenade", "aghanims_shard",
+    "blood_grenade", "aghanims_shard", "bracer", "wraith_band", "null_talisman",
+    "soul_ring", "orb_of_corrosion", "urn_of_shadows", "falcon_blade",
+    "helm_of_iron_will", "ring_of_basilius", "buckler", "headdress",
 }
 
 
@@ -373,7 +382,7 @@ async def fetch_antimeta_heroes(limit: int = 3) -> list[dict]:
 
 
 async def _get_items_id_map() -> dict[str, dict]:
-    """Кэширует словарь item_id -> {key, dname} из OpenDota."""
+    """Кэширует словарь item_id -> {key, dname, cost, is_finished} из OpenDota."""
     if ITEMS_CONST_FILE.exists() and ITEMS_CONST_FILE.stat().st_size > 5000:
         try:
             return json.loads(ITEMS_CONST_FILE.read_text(encoding="utf-8"))
@@ -386,8 +395,18 @@ async def _get_items_id_map() -> dict[str, dict]:
     id_map = {}
     for key, info in raw.items():
         iid = info.get("id")
-        if iid is not None:
-            id_map[str(iid)] = {"key": key, "dname": info.get("dname") or key.replace("_", " ").title()}
+        if iid is None:
+            continue
+        cost = int(info.get("cost") or 0)
+        components = info.get("components")
+        # Конечный собранный предмет: имеет компоненты и стоит >= 1500 золота, либо Blink/Ghost
+        is_finished = (bool(components) and cost >= 1500) or (key in ALLOWED_STANDALONE_ITEMS)
+        id_map[str(iid)] = {
+            "key": key,
+            "dname": info.get("dname") or key.replace("_", " ").title(),
+            "cost": cost,
+            "is_finished": is_finished,
+        }
     ITEMS_CONST_FILE.write_text(json.dumps(id_map, ensure_ascii=False), encoding="utf-8")
     return id_map
 
@@ -419,7 +438,11 @@ async def fetch_hero_of_the_day() -> Optional[dict]:
                         if not meta:
                             continue
                         key = meta["key"]
-                        if key in SKIP_BUILD_ITEMS or key.startswith("recipe_"):
+                        if (
+                            not meta.get("is_finished")
+                            or key in SKIP_BUILD_ITEMS
+                            or key.startswith("recipe_")
+                        ):
                             continue
                         icon_path = await download_item_icon(key)
                         if icon_path:

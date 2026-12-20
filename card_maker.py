@@ -3,7 +3,7 @@ import uuid
 from pathlib import Path
 from typing import Optional
 
-from PIL import Image, ImageDraw, ImageFont, ImageOps
+from PIL import Image, ImageDraw, ImageFilter, ImageFont, ImageOps
 
 from config import MEDIA_DIR
 
@@ -30,6 +30,46 @@ def _load_font(size: int, bold: bool = True) -> ImageFont.FreeTypeFont:
 
 def _draw_rounded_rect(draw: ImageDraw.ImageDraw, xy, radius: int, fill=None, outline=None, width: int = 1):
     draw.rounded_rectangle(xy, radius=radius, fill=fill, outline=outline, width=width)
+
+
+def _make_smooth_mask(w: int, h: int, radius: int, bottom_square: bool = False) -> Image.Image:
+    """Создаёт сглаженную (4x supersampling) маску со скруглёнными углами без лесенок и пикселей."""
+    scale = 4
+    m = Image.new("L", (w * scale, h * scale), 0)
+    d = ImageDraw.Draw(m)
+    extra_h = radius * scale if bottom_square else 0
+    d.rounded_rectangle((0, 0, w * scale, h * scale + extra_h), radius=radius * scale, fill=255)
+    return m.resize((w, h), Image.Resampling.LANCZOS)
+
+
+def _paste_crisp_image(
+    canvas: Image.Image,
+    src_path: Path,
+    x: int,
+    y: int,
+    w: int,
+    h: int,
+    radius: int,
+    bottom_square: bool = False,
+    fade_bottom_rgb: Optional[tuple[int, int, int]] = None,
+) -> Image.Image:
+    """Аккуратно вписывает изображение с 4x сглаживанием углов и лёгкой резкостью."""
+    pic = Image.open(src_path).convert("RGBA")
+    pic = ImageOps.fit(pic, (w, h), method=Image.Resampling.LANCZOS)
+    pic = pic.filter(ImageFilter.UnsharpMask(radius=1.0, percent=85, threshold=3))
+
+    if fade_bottom_rgb:
+        grad = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+        gd = ImageDraw.Draw(grad)
+        fade_start = int(h * 0.58)
+        for py in range(fade_start, h):
+            a = int(((py - fade_start) / max(1, h - fade_start)) ** 1.4 * 255)
+            gd.line([(0, py), (w, py)], fill=(*fade_bottom_rgb, min(255, a)))
+        pic = Image.alpha_composite(pic, grad)
+
+    mask = _make_smooth_mask(w, h, radius=radius, bottom_square=bottom_square)
+    canvas.paste(pic, (x, y), mask)
+    return canvas
 
 
 def _make_grid_bg(W: int = 1600, H: int = 900) -> Image.Image:
@@ -112,13 +152,17 @@ def build_meta_card(
         img_h = 290
         hero_path = hero.get("image_path")
         if hero_path and Path(hero_path).exists():
-            h_img = Image.open(hero_path).convert("RGBA")
-            h_img = ImageOps.fit(h_img, (card_w - 4, img_h), method=Image.Resampling.LANCZOS)
-
-            mask = Image.new("L", (card_w - 4, img_h), 0)
-            m_draw = ImageDraw.Draw(mask)
-            m_draw.rounded_rectangle((0, 0, card_w - 4, img_h + 24), radius=20, fill=255)
-            img.paste(h_img, (cx + 2, cy + 2), mask)
+            img = _paste_crisp_image(
+                img,
+                Path(hero_path),
+                cx + 2,
+                cy + 2,
+                card_w - 4,
+                img_h,
+                radius=20,
+                bottom_square=True,
+                fade_bottom_rgb=(18, 21, 29),
+            )
             draw = ImageDraw.Draw(img, "RGBA")
 
         draw.rectangle([(cx + 16, cy), (cx + card_w - 16, cy + 5)], fill=(*accent_rgb, 255))
@@ -186,28 +230,34 @@ def build_hero_day_card(hero: dict) -> Path:
     _draw_rounded_rect(draw, (64, 42, 430, 90), radius=14, fill=(239, 68, 68, 45), outline=(239, 68, 68, 175), width=2)
     draw.text((247, 66), "⚔️ ГЕРОЙ ДНЯ  •  DOTA PULSE", font=font_badge, fill=(255, 255, 255, 255), anchor="mm")
 
-    # Левая панель — большой официальный арт героя
-    lx, ly, lw, lh = 64, 124, 650, 665
-    _draw_rounded_rect(draw, (lx, ly, lx + lw, ly + lh), radius=24, fill=(18, 21, 29, 255), outline=(255, 255, 255, 40), width=2)
+    # Левая панель — официальный арт героя в чётком масштабе без замыливания
+    lx, ly, lw, lh = 64, 124, 620, 665
+    _draw_rounded_rect(draw, (lx, ly, lx + lw, ly + lh), radius=24, fill=(18, 21, 29, 255), outline=(255, 255, 255, 42), width=2)
 
     hero_path = hero.get("image_path")
     if hero_path and Path(hero_path).exists():
-        h_img = Image.open(hero_path).convert("RGBA")
-        h_img = ImageOps.fit(h_img, (lw - 4, 430), method=Image.Resampling.LANCZOS)
-        mask = Image.new("L", (lw - 4, 430), 0)
-        m_draw = ImageDraw.Draw(mask)
-        m_draw.rounded_rectangle((0, 0, lw - 4, 455), radius=22, fill=255)
-        img.paste(h_img, (lx + 2, ly + 2), mask)
+        img = _paste_crisp_image(
+            img,
+            Path(hero_path),
+            lx + 2,
+            ly + 2,
+            lw - 4,
+            385,
+            radius=22,
+            bottom_square=True,
+            fade_bottom_rgb=(18, 21, 29),
+        )
         draw = ImageDraw.Draw(img, "RGBA")
 
     # Плашка роли и имя героя под артом
-    _draw_rounded_rect(draw, (lx + 32, ly + 458, lx + 340, ly + 496), radius=10, fill=(34, 197, 94, 38), outline=(34, 197, 94, 130), width=1)
-    draw.text((lx + 186, ly + 477), hero["role_ru"], font=font_role, fill=(134, 239, 172, 255), anchor="mm")
-    draw.text((lx + 32, ly + 548), hero["localized_name"].upper(), font=font_hero, fill=(255, 255, 255, 255), anchor="lm")
-    draw.text((lx + 32, ly + 612), "Официальная статистика рангов Легенда–Титан", font=_load_font(18, bold=False), fill=(148, 163, 184, 255), anchor="lm")
+    _draw_rounded_rect(draw, (lx + 32, ly + 420, lx + 340, ly + 458), radius=10, fill=(34, 197, 94, 38), outline=(34, 197, 94, 130), width=1)
+    draw.text((lx + 186, ly + 439), hero["role_ru"], font=font_role, fill=(134, 239, 172, 255), anchor="mm")
+    draw.text((lx + 32, ly + 516), hero["localized_name"].upper(), font=font_hero, fill=(255, 255, 255, 255), anchor="lm")
+    draw.text((lx + 32, ly + 586), "Официальная статистика рангов Легенда–Титан", font=_load_font(18, bold=False), fill=(148, 163, 184, 255), anchor="lm")
+    draw.text((lx + 32, ly + 620), "Только финальные предметы актуального билда", font=_load_font(16, bold=False), fill=(100, 116, 139, 255), anchor="lm")
 
     # Правая панель — статы + иконки предметов
-    rx = 752
+    rx = 720
     rw = W - rx - 64
 
     # Два блока статистики сверху
@@ -240,11 +290,11 @@ def build_hero_day_card(hero: dict) -> Path:
 
         icon_path = item.get("icon_path")
         if icon_path and Path(icon_path).exists():
-            ic = Image.open(icon_path).convert("RGBA")
-            ic = ImageOps.fit(ic, (124, 90), method=Image.Resampling.LANCZOS)
-            mask = Image.new("L", (124, 90), 0)
-            ImageDraw.Draw(mask).rounded_rectangle((0, 0, 124, 90), radius=12, fill=255)
-            img.paste(ic, (ix + (cell_w - 124) // 2, iy + 20), mask)
+            iw, ih = 104, 76
+            ix_pos = ix + (cell_w - iw) // 2
+            iy_pos = iy + 26
+            _draw_rounded_rect(draw, (ix_pos - 2, iy_pos - 2, ix_pos + iw + 2, iy_pos + ih + 2), radius=12, outline=(255, 255, 255, 55), width=2)
+            img = _paste_crisp_image(img, Path(icon_path), ix_pos, iy_pos, iw, ih, radius=10)
             draw = ImageDraw.Draw(img, "RGBA")
 
         iname = item.get("dname", "")
