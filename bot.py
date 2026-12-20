@@ -29,6 +29,7 @@ from config import (
     BOT_TOKEN,
     CHANNEL_ID,
     CHANNEL_SIGNATURE,
+    CHANNEL_URL,
     DATA_DIR,
     MEDIA_DIR,
     MEME_HOUR,
@@ -99,6 +100,35 @@ def _main_menu_kb() -> ReplyKeyboardMarkup:
         ],
         resize_keyboard=True,
         input_field_placeholder="Выберите рубрику или скиньте свой пост...",
+    )
+
+
+def _start_inline_menu_kb() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(text="🔥 Свежая новость", callback_data="menu:news"),
+                InlineKeyboardButton(text="😂 Найти мем", callback_data="menu:meme"),
+            ],
+            [
+                InlineKeyboardButton(text="📈 Мета Топ-3", callback_data="menu:meta"),
+                InlineKeyboardButton(text="📉 Анти-мета", callback_data="menu:antimeta"),
+            ],
+            [
+                InlineKeyboardButton(text="⚔️ Герой дня", callback_data="menu:hero"),
+                InlineKeyboardButton(text="🏆 Матчи", callback_data="menu:matches"),
+            ],
+            [
+                InlineKeyboardButton(text="🎯 Опрос", callback_data="menu:poll"),
+                InlineKeyboardButton(text="🧠 Викторина", callback_data="menu:quiz"),
+            ],
+            [
+                InlineKeyboardButton(text="📊 Статус бота", callback_data="menu:status"),
+            ],
+            [
+                InlineKeyboardButton(text="📢 Наш канал Dota Pulse", url=CHANNEL_URL),
+            ],
+        ]
     )
 
 
@@ -483,10 +513,11 @@ async def cmd_start(message: Message) -> None:
         f"/quiz — нативная викторина\n"
         f"/status — статус бота\n"
         f"/cancel — отменить редактирование\n\n"
-        f"💡 <b>Авто-оформитель:</b> просто скиньте боту любое фото, видео, гифку или текст — он сам добавит подпись {CHANNEL_SIGNATURE} и кнопки публикации!",
+        f"💡 <b>Авто-оформитель:</b> просто скиньте боту любое фото, видео, гифку или текст — он сам добавит подпись {CHANNEL_SIGNATURE} и кнопки публикации!\n\n"
+        f"👇 Выберите действие:",
         parse_mode="HTML",
         disable_web_page_preview=True,
-        reply_markup=_main_menu_kb(),
+        reply_markup=_start_inline_menu_kb(),
     )
 
 
@@ -729,6 +760,50 @@ async def handle_admin_media_or_edit(message: Message, bot: Bot) -> None:
 
     _save_drafts(drafts)
     await _send_draft_preview(bot, new_id, drafts[new_id], label="Ваш пост готов")
+
+
+@dp.callback_query(F.data.startswith("menu:"))
+async def cb_main_menu(callback: CallbackQuery, bot: Bot) -> None:
+    if not _is_admin(callback.from_user.id):
+        await callback.answer("Нет доступа", show_alert=True)
+        return
+
+    EDITING_DRAFT.pop(callback.from_user.id, None)
+    action = callback.data.split(":", 1)[1]
+    await callback.answer()
+
+    if action == "status":
+        drafts = _load_drafts()
+        await bot.send_message(
+            ADMIN_ID,
+            f"✅ Бот работает в штатном режиме (v3).\n"
+            f"Канал: <code>{CHANNEL_ID}</code>\n"
+            f"Черновиков в ожидании: <b>{len(drafts)}</b>\n"
+            f"Монитор патчей Valve: <b>активен</b> 🚨",
+            parse_mode="HTML",
+        )
+    elif action == "news":
+        await bot.send_message(ADMIN_ID, "⏳ Ищу свежую новость Dota 2 и собираю карточку...")
+        await send_news_draft(bot)
+    elif action == "meta":
+        await bot.send_message(ADMIN_ID, "⏳ Собираю карточку Топ-3 меты...")
+        await send_meta_draft(bot)
+    elif action == "antimeta":
+        await bot.send_message(ADMIN_ID, "⏳ Собираю карточку Анти-меты...")
+        await send_antimeta_draft(bot)
+    elif action == "hero":
+        await bot.send_message(ADMIN_ID, "⏳ Загружаю Героя дня и его популярный билд...")
+        await send_hero_day_draft(bot)
+    elif action == "matches":
+        await bot.send_message(ADMIN_ID, "⏳ Загружаю свежие матчи про-сцены...")
+        await send_matches_draft(bot)
+    elif action == "meme":
+        await bot.send_message(ADMIN_ID, "⏳ Ищу свежий Dota 2 мем...")
+        await send_meme_draft(bot)
+    elif action == "poll":
+        await send_poll_draft(bot)
+    elif action == "quiz":
+        await send_quiz_draft(bot)
 
 
 # --- Кнопки модерации ---
