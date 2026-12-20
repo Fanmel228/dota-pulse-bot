@@ -117,9 +117,9 @@ def build_meta_card(heroes: list[dict], title: str = "ТОП-3 ГЕРОЯ ДЛЯ
         draw.text((cx + 46, cy + 37), f"0{idx + 1}", font=font_rank, fill=(255, 255, 255, 255), anchor="mm")
 
         # Бейдж винрейта
-        wr_text = f"{hero['winrate']}% WR"
-        _draw_rounded_rect(draw, (cx + card_w - 134, cy + 18, cx + card_w - 18, cy + 56), radius=10, fill=(*accent_rgb, 235))
-        draw.text((cx + card_w - 76, cy + 37), wr_text, font=font_wr, fill=(10, 12, 18, 255), anchor="mm")
+        wr_text = f"{hero['winrate']}% ПОБЕД"
+        _draw_rounded_rect(draw, (cx + card_w - 168, cy + 18, cx + card_w - 18, cy + 56), radius=10, fill=(*accent_rgb, 235))
+        draw.text((cx + card_w - 93, cy + 37), wr_text, font=font_wr, fill=(10, 12, 18, 255), anchor="mm")
 
         # Роль
         bx = cx + 26
@@ -133,7 +133,7 @@ def build_meta_card(heroes: list[dict], title: str = "ТОП-3 ГЕРОЯ ДЛЯ
 
         # Статистика матчей
         picks_str = f"{hero['picks']:,}".replace(",", " ")
-        draw.text((bx, ry + 114), f"Матчей на Legend–Immortal: {picks_str}", font=font_stat, fill=(185, 198, 218, 255), anchor="lm")
+        draw.text((bx, ry + 114), f"Матчей на Легенда–Титан: {picks_str}", font=font_stat, fill=(185, 198, 218, 255), anchor="lm")
         draw.text((bx, ry + 146), "Стабильный выбор для соло-рейтинга", font=font_stat, fill=(148, 163, 184, 255), anchor="lm")
 
         # Прогресс-бар винрейта

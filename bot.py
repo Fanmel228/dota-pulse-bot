@@ -162,10 +162,10 @@ async def send_meta_draft(bot: Bot) -> None:
 
         caption = (
             f"📈 <b>Топ-3 героя для апа ММР прямо сейчас</b>\n\n"
-            f"Свежая статистика пабликов (ранги Legend–Immortal):\n\n"
-            f"1️⃣ <b>{h1['localized_name']}</b> ({h1['role_ru']}) — <b>{h1['winrate']}% WR</b>\n"
-            f"2️⃣ <b>{h2['localized_name']}</b> ({h2['role_ru']}) — <b>{h2['winrate']}% WR</b>\n"
-            f"3️⃣ <b>{h3['localized_name']}</b> ({h3['role_ru']}) — <b>{h3['winrate']}% WR</b>\n\n"
+            f"Свежая статистика пабликов (ранги Легенда–Титан):\n\n"
+            f"1️⃣ <b>{h1['localized_name']}</b> ({h1['role_ru']}) — <b>{h1['winrate']}% побед</b>\n"
+            f"2️⃣ <b>{h2['localized_name']}</b> ({h2['role_ru']}) — <b>{h2['winrate']}% побед</b>\n"
+            f"3️⃣ <b>{h3['localized_name']}</b> ({h3['role_ru']}) — <b>{h3['winrate']}% побед</b>\n\n"
             f"💬 Кем сами апаете рейтинг на этой неделе? Делитесь в комментах 👇\n\n"
             f"#мета\n"
             f"⚡ Dota Pulse ({CHANNEL_ID})"
@@ -210,7 +210,7 @@ async def send_meme_draft(bot: Bot) -> None:
     }
     _save_drafts(drafts)
 
-    await _send_draft_preview(bot, draft_id, drafts[draft_id], label=f"Черновик мема ({meme['source']})")
+    await _send_draft_preview(bot, draft_id, drafts[draft_id], label="Черновик мема")
 
 
 async def send_poll_draft(bot: Bot) -> None:

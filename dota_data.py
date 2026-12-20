@@ -35,43 +35,43 @@ MEME_API_URLS = [
     "https://meme-api.com/gimme/DotA2/10",
 ]
 
-# Уточнённые роли популярных героев, чтобы не было странных подписей из старой базы OpenDota
+# Уточнённые роли популярных героев (полностью на русском)
 ROLE_OVERRIDES = {
     "abaddon": "ОФФЛЕЙН / САППОРТ",
     "visage": "МИД / ОФФЛЕЙН",
-    "vengefulspirit": "САППОРТ  •  POS 4 / 5",
+    "vengefulspirit": "САППОРТ  •  ПОЗ. 4 / 5",
     "omniknight": "САППОРТ / ОФФЛЕЙН",
-    "skeleton_king": "КЕРРИ  •  POS 1",
-    "wraith_king": "КЕРРИ  •  POS 1",
+    "skeleton_king": "КЕРРИ  •  ПОЗ. 1",
+    "wraith_king": "КЕРРИ  •  ПОЗ. 1",
     "lycan": "ОФФЛЕЙН / МИД",
     "necrolyte": "МИД / ОФФЛЕЙН",
-    "underlord": "ОФФЛЕЙН  •  POS 3",
-    "centaur": "ОФФЛЕЙН  •  POS 3",
-    "axe": "ОФФЛЕЙН  •  POS 3",
-    "mars": "ОФФЛЕЙН  •  POS 3",
-    "legion_commander": "ОФФЛЕЙН  •  POS 3",
-    "bristleback": "ОФФЛЕЙН  •  POS 3",
-    "tidehunter": "ОФФЛЕЙН  •  POS 3",
+    "underlord": "ОФФЛЕЙН  •  ПОЗ. 3",
+    "centaur": "ОФФЛЕЙН  •  ПОЗ. 3",
+    "axe": "ОФФЛЕЙН  •  ПОЗ. 3",
+    "mars": "ОФФЛЕЙН  •  ПОЗ. 3",
+    "legion_commander": "ОФФЛЕЙН  •  ПОЗ. 3",
+    "bristleback": "ОФФЛЕЙН  •  ПОЗ. 3",
+    "tidehunter": "ОФФЛЕЙН  •  ПОЗ. 3",
     "primal_beast": "МИД / ОФФЛЕЙН",
-    "silencer": "САППОРТ  •  POS 4 / 5",
-    "witch_doctor": "САППОРТ  •  POS 4 / 5",
-    "warlock": "САППОРТ  •  POS 5",
-    "jakiro": "САППОРТ  •  POS 4 / 5",
-    "crystal_maiden": "САППОРТ  •  POS 5",
-    "lich": "САППОРТ  •  POS 5",
-    "lion": "САППОРТ  •  POS 4 / 5",
-    "ogre_magi": "САППОРТ  •  POS 4 / 5",
+    "silencer": "САППОРТ  •  ПОЗ. 4 / 5",
+    "witch_doctor": "САППОРТ  •  ПОЗ. 4 / 5",
+    "warlock": "САППОРТ  •  ПОЗ. 5",
+    "jakiro": "САППОРТ  •  ПОЗ. 4 / 5",
+    "crystal_maiden": "САППОРТ  •  ПОЗ. 5",
+    "lich": "САППОРТ  •  ПОЗ. 5",
+    "lion": "САППОРТ  •  ПОЗ. 4 / 5",
+    "ogre_magi": "САППОРТ  •  ПОЗ. 4 / 5",
     "pudge": "РОУМ / ОФФЛЕЙН",
     "riki": "МИД / КЕРРИ",
     "meepo": "МИД / КЕРРИ",
-    "huskar": "МИД  •  POS 2",
+    "huskar": "МИД  •  ПОЗ. 2",
     "zeus": "МИД / САППОРТ",
-    "invoker": "МИД  •  POS 2",
-    "storm_spirit": "МИД  •  POS 2",
-    "ember_spirit": "МИД  •  POS 2",
-    "void_spirit": "МИД  •  POS 2",
-    "queenofpain": "МИД  •  POS 2",
-    "puck": "МИД  •  POS 2",
+    "invoker": "МИД  •  ПОЗ. 2",
+    "storm_spirit": "МИД  •  ПОЗ. 2",
+    "ember_spirit": "МИД  •  ПОЗ. 2",
+    "void_spirit": "МИД  •  ПОЗ. 2",
+    "queenofpain": "МИД  •  ПОЗ. 2",
+    "puck": "МИД  •  ПОЗ. 2",
 }
 
 POLL_POOL = [
@@ -148,7 +148,45 @@ def _save_state(state: dict) -> None:
 def _clean_html(text: str) -> str:
     text = html.unescape(text or "")
     text = re.sub(r"<[^>]+>", " ", text)
+    # Убираем любые чужие @теги и ссылки t.me
+    text = re.sub(r"https?://\S+", "", text)
+    text = re.sub(r"@\w+", "", text)
     text = re.sub(r"\s+", " ", text).strip()
+    return text
+
+
+def _is_mostly_english(text: str) -> bool:
+    if not text:
+        return False
+    latin = len(re.findall(r"[A-Za-z]", text))
+    cyrillic = len(re.findall(r"[А-Яа-яЁё]", text))
+    return latin > 12 and latin > cyrillic * 1.3
+
+
+async def translate_to_ru(text: str) -> str:
+    """Переводит англоязычный текст на русский (имена героев и игровые термины остаются естественными)."""
+    if not text or not _is_mostly_english(text):
+        return text
+    try:
+        params = {
+            "client": "gtx",
+            "sl": "auto",
+            "tl": "ru",
+            "dt": "t",
+            "q": text[:900],
+        }
+        async with aiohttp.ClientSession(headers={"User-Agent": "Mozilla/5.0"}) as session:
+            async with session.get(
+                "https://translate.googleapis.com/translate_a/single",
+                params=params,
+                timeout=aiohttp.ClientTimeout(total=10),
+            ) as resp:
+                if resp.status == 200:
+                    data = await resp.json(content_type=None)
+                    translated = "".join(part[0] for part in data[0] if part and part[0])
+                    return translated.strip() or text
+    except Exception:
+        pass
     return text
 
 
@@ -203,11 +241,11 @@ async def fetch_top_meta_heroes(limit: int = 3) -> list[dict]:
         if short_name in ROLE_OVERRIDES:
             role_ru = ROLE_OVERRIDES[short_name]
         elif "Carry" in roles:
-            role_ru = "КЕРРИ  •  POS 1"
+            role_ru = "КЕРРИ  •  ПОЗ. 1"
         elif "Support" in roles:
-            role_ru = "САППОРТ  •  POS 4 / 5"
+            role_ru = "САППОРТ  •  ПОЗ. 4 / 5"
         elif "Durable" in roles or "Initiator" in roles:
-            role_ru = "ОФФЛЕЙН  •  POS 3"
+            role_ru = "ОФФЛЕЙН  •  ПОЗ. 3"
         else:
             role_ru = "КОР  •  МИД / ФЛЕКС"
 
@@ -309,12 +347,15 @@ async def fetch_fresh_news() -> Optional[dict]:
                     if img_url:
                         img_path = await download_file(img_url, MEDIA_DIR / f"news_{uuid.uuid4().hex[:8]}.jpg")
 
+                    title_ru = await translate_to_ru(title)
+                    summary_ru = await translate_to_ru(summary[:320] + ("..." if len(summary) > 320 else ""))
+
                     seen.add(link)
                     state["seen_news"] = list(seen)[-120:]
                     _save_state(state)
                     return {
-                        "title": title,
-                        "summary": summary[:320] + ("..." if len(summary) > 320 else ""),
+                        "title": title_ru,
+                        "summary": summary_ru,
                         "link": link,
                         "source": "Киберспорт Dota 2",
                         "image_path": img_path,
@@ -338,14 +379,19 @@ async def fetch_fresh_news() -> Optional[dict]:
                         if img_url:
                             img_path = await download_file(img_url, MEDIA_DIR / f"news_{uuid.uuid4().hex[:8]}.jpg")
 
+                        raw_title = _clean_html(item.get("title", ""))
+                        raw_summary = _clean_html(item.get("contents", ""))[:320]
+                        title_ru = await translate_to_ru(raw_title)
+                        summary_ru = await translate_to_ru(raw_summary)
+
                         seen.add(gid)
                         state["seen_news"] = list(seen)[-120:]
                         _save_state(state)
                         return {
-                            "title": _clean_html(item.get("title", "")),
-                            "summary": _clean_html(item.get("contents", ""))[:320],
+                            "title": title_ru,
+                            "summary": summary_ru,
                             "link": link,
-                            "source": "Steam / Dota 2",
+                            "source": "Новости Dota 2",
                             "image_path": img_path,
                         }
         except Exception:
@@ -450,10 +496,10 @@ async def fetch_fresh_meme() -> Optional[dict]:
             seen.add(item["id"])
             state["seen_memes"] = list(seen)[-200:]
             _save_state(state)
+            caption_ru = await translate_to_ru(item["caption_hint"])
             return {
                 "image_path": saved,
-                "caption_hint": item["caption_hint"],
-                "source": item["source"],
+                "caption_hint": caption_ru,
             }
 
     return None
