@@ -22,18 +22,17 @@ RSS_FEEDS = [
     "https://dota2.ru/rss/news/",
 ]
 
-# Открытые Telegram-каналы с Dota 2 мемами (парсится публичное веб-превью t.me/s/<username>)
+# Открытые Telegram-каналы с Dota 2 мемами (проверенные живые каналы, парсится t.me/s/<username>)
 MEME_TG_CHANNELS = [
-    "dotamemes",
-    "dota2memes_ru",
-    "dota_memes",
-    "dota2_memes",
+    "dota_2_mem",
+    "roflodota",
+    "dota_memy2",
 ]
 
-# Reddit ленты с Dota 2 мемами (публичный JSON)
-MEME_REDDIT_URLS = [
-    "https://www.reddit.com/r/dota2memes/hot.json?limit=25",
-    "https://www.reddit.com/r/DotA2/search.json?q=flair%3AFluff&restrict_sr=1&sort=hot&limit=25",
+# Публичный Meme API по сабреддитам Dota 2 (работает стабильно с облачных серверов)
+MEME_API_URLS = [
+    "https://meme-api.com/gimme/dota2memes/10",
+    "https://meme-api.com/gimme/DotA2/10",
 ]
 
 # Уточнённые роли популярных героев, чтобы не было странных подписей из старой базы OpenDota
@@ -384,11 +383,8 @@ async def fetch_fresh_meme() -> Optional[dict]:
                     page,
                     re.DOTALL,
                 )
-                for post_id, block in reversed(blocks[-12:]):
+                for post_id, block in reversed(blocks[-15:]):
                     if post_id in seen:
-                        continue
-                    # Пропускаем рекламу и посты со ссылками на чужие каналы/ботов
-                    if re.search(r"t\.me/|@\w+|erid|реклам|промокод|ставк|фрибет", block, re.IGNORECASE):
                         continue
                     img_match = re.search(
                         r"tgme_widget_message_photo_wrap[^>]+background-image:url\('([^']+)'\)",
@@ -402,6 +398,9 @@ async def fetch_fresh_meme() -> Optional[dict]:
                         re.DOTALL,
                     )
                     caption_hint = _clean_html(txt_match.group(1)) if txt_match else ""
+                    # Пропускаем рекламу и посты со ссылками в самом тексте
+                    if re.search(r"t\.me/|@\w+|erid|реклам|промокод|ставк|фрибет|подпис", caption_hint, re.IGNORECASE):
+                        continue
                     if len(caption_hint) > 180:
                         caption_hint = ""
                     candidates.append(
@@ -409,41 +408,35 @@ async def fetch_fresh_meme() -> Optional[dict]:
                             "id": post_id,
                             "url": img_match.group(1),
                             "caption_hint": caption_hint,
-                            "source": f"TG ({ch})",
+                            "source": f"TG @{ch}",
                         }
                     )
             except Exception:
                 continue
-            if len(candidates) >= 6:
+            if len(candidates) >= 8:
                 break
 
-        # 2. Reddit (r/dota2memes / r/DotA2 Fluff)
+        # 2. Фолбэк — Meme API (r/dota2memes и r/DotA2)
         if not candidates:
-            for r_url in MEME_REDDIT_URLS:
+            for api_url in MEME_API_URLS:
                 try:
-                    async with session.get(
-                        r_url,
-                        headers={"User-Agent": "DotaPulseBot/2.0 (by /u/dotapulse)"},
-                        timeout=aiohttp.ClientTimeout(total=12),
-                    ) as resp:
+                    async with session.get(api_url, timeout=aiohttp.ClientTimeout(total=12)) as resp:
                         if resp.status != 200:
                             continue
                         data = await resp.json()
-                    posts = data.get("data", {}).get("children", [])
-                    for p in posts:
-                        d = p.get("data", {})
-                        pid = f"reddit:{d.get('id')}"
-                        if pid in seen or d.get("over_18"):
+                    for item in data.get("memes", []):
+                        pid = f"memeapi:{item.get('postLink', '')}"
+                        url = item.get("url", "")
+                        if not url or pid in seen or item.get("nsfw"):
                             continue
-                        url = d.get("url_overridden_by_dest") or d.get("url") or ""
                         if not any(url.lower().endswith(ext) for ext in (".jpg", ".jpeg", ".png", ".webp")):
                             continue
                         candidates.append(
                             {
                                 "id": pid,
                                 "url": url,
-                                "caption_hint": d.get("title", "")[:140],
-                                "source": "Reddit Dota 2",
+                                "caption_hint": (item.get("title") or "")[:140],
+                                "source": f"Reddit r/{item.get('subreddit', 'DotA2')}",
                             }
                         )
                 except Exception:
