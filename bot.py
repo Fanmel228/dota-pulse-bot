@@ -10,11 +10,14 @@ import pytz
 from aiogram import Bot, Dispatcher, F
 from aiogram.filters import Command
 from aiogram.types import (
+    BotCommand,
     CallbackQuery,
     FSInputFile,
     InlineKeyboardButton,
     InlineKeyboardMarkup,
+    KeyboardButton,
     Message,
+    ReplyKeyboardMarkup,
 )
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.cron import CronTrigger
@@ -70,6 +73,33 @@ def _load_drafts() -> dict:
 
 def _save_drafts(drafts: dict) -> None:
     DRAFTS_FILE.write_text(json.dumps(drafts, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+MENU_BUTTONS = {
+    "🔥 Новость": "news",
+    "😂 Мем": "meme",
+    "📈 Мета Топ-3": "meta",
+    "📉 Анти-мета": "antimeta",
+    "⚔️ Герой дня": "hero",
+    "🏆 Матчи": "matches",
+    "🎯 Опрос": "poll",
+    "🧠 Викторина": "quiz",
+    "📊 Статус": "status",
+}
+
+
+def _main_menu_kb() -> ReplyKeyboardMarkup:
+    return ReplyKeyboardMarkup(
+        keyboard=[
+            [KeyboardButton(text="🔥 Новость"), KeyboardButton(text="😂 Мем")],
+            [KeyboardButton(text="📈 Мета Топ-3"), KeyboardButton(text="📉 Анти-мета")],
+            [KeyboardButton(text="⚔️ Герой дня"), KeyboardButton(text="🏆 Матчи")],
+            [KeyboardButton(text="🎯 Опрос"), KeyboardButton(text="🧠 Викторина")],
+            [KeyboardButton(text="📊 Статус")],
+        ],
+        resize_keyboard=True,
+        input_field_placeholder="Выберите рубрику или скиньте свой пост...",
+    )
 
 
 def _moderation_kb(draft_id: str, source_kind: Optional[str] = None) -> InlineKeyboardMarkup:
@@ -456,6 +486,7 @@ async def cmd_start(message: Message) -> None:
         f"💡 <b>Авто-оформитель:</b> просто скиньте боту любое фото, видео, гифку или текст — он сам добавит подпись {CHANNEL_SIGNATURE} и кнопки публикации!",
         parse_mode="HTML",
         disable_web_page_preview=True,
+        reply_markup=_main_menu_kb(),
     )
 
 
@@ -543,6 +574,33 @@ async def cmd_quiz(message: Message, bot: Bot) -> None:
     if not _is_admin(message.from_user.id):
         return
     await send_quiz_draft(bot)
+
+
+@dp.message(F.text.in_(MENU_BUTTONS.keys()))
+async def handle_menu_button(message: Message, bot: Bot) -> None:
+    if not _is_admin(message.from_user.id):
+        return
+    # Если пользователь нажал кнопку меню — выходим из режима редактирования и запускаем действие
+    EDITING_DRAFT.pop(message.from_user.id, None)
+    action = MENU_BUTTONS[message.text]
+    if action == "status":
+        await cmd_status(message)
+    elif action == "news":
+        await cmd_news(message, bot)
+    elif action == "meta":
+        await cmd_meta(message, bot)
+    elif action == "antimeta":
+        await cmd_antimeta(message, bot)
+    elif action == "hero":
+        await cmd_hero(message, bot)
+    elif action == "matches":
+        await cmd_matches(message, bot)
+    elif action == "meme":
+        await cmd_meme(message, bot)
+    elif action == "poll":
+        await cmd_poll(message, bot)
+    elif action == "quiz":
+        await cmd_quiz(message, bot)
 
 
 # --- Редактирование ИЛИ авто-оформитель своих постов ---
@@ -849,6 +907,23 @@ async def main() -> None:
 
     bot = Bot(token=BOT_TOKEN)
     tz = pytz.timezone(TIMEZONE)
+
+    # Регистрируем системное меню команд Telegram (кнопка «Меню» слева от поля ввода)
+    await bot.set_my_commands(
+        [
+            BotCommand(command="start", description="Открыть главное меню"),
+            BotCommand(command="news", description="Свежая новость с карточкой"),
+            BotCommand(command="meme", description="Найти свежий Dota-мем"),
+            BotCommand(command="meta", description="Топ-3 героя для апа ММР"),
+            BotCommand(command="antimeta", description="Анти-мета: кого не пикать"),
+            BotCommand(command="hero", description="Герой дня + рабочий билд"),
+            BotCommand(command="matches", description="Итоги матчей про-сцены"),
+            BotCommand(command="poll", description="Создать опрос"),
+            BotCommand(command="quiz", description="Создать викторину"),
+            BotCommand(command="status", description="Статус бота"),
+            BotCommand(command="cancel", description="Отменить редактирование"),
+        ]
+    )
 
     # При первом старте запоминаем текущие патчи Valve, чтобы слать только новые
     await check_new_valve_patch(seed_only=True)
