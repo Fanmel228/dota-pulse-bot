@@ -339,3 +339,115 @@ def build_news_card(
     out_path = MEDIA_DIR / f"news_card_{uuid.uuid4().hex[:8]}.png"
     img.convert("RGB").save(out_path, format="PNG", optimize=True)
     return out_path
+
+
+def build_matches_card(
+    matches: list[dict],
+    bg_image_path: Optional[Path] = None,
+) -> Path:
+    """
+    Собирает киберспортивную карточку-табло 16:9 со счётом последних 4 про-матчей,
+    подсветкой победителей и реальным кадром-обложкой хайлайта на фоне.
+    """
+    W, H = 1600, 900
+    img = _make_grid_bg(W, H)
+
+    if bg_image_path and Path(bg_image_path).exists():
+        try:
+            bg = Image.open(bg_image_path).convert("RGBA")
+            bg = ImageOps.fit(bg, (W, H), method=Image.Resampling.LANCZOS)
+            # Затемняем фон, чтобы табло читалось идеально
+            dark = Image.new("RGBA", (W, H), (10, 12, 18, 205))
+            img = Image.alpha_composite(bg, dark)
+        except Exception:
+            pass
+
+    draw = ImageDraw.Draw(img, "RGBA")
+    draw.rectangle([(0, 0), (W, 7)], fill=(239, 68, 68, 255))
+
+    font_brand = _load_font(20, bold=True)
+    font_tag = _load_font(17, bold=True)
+    font_title = _load_font(46, bold=True)
+    font_team = _load_font(30, bold=True)
+    font_score = _load_font(34, bold=True)
+    font_league = _load_font(16, bold=False)
+    font_dur = _load_font(15, bold=True)
+    font_foot = _load_font(18, bold=True)
+
+    # Шапка
+    _draw_rounded_rect(draw, (64, 38, 330, 84), radius=12, fill=(14, 16, 24, 225), outline=(239, 68, 68, 190), width=2)
+    draw.text((197, 61), "⚡ DOTA PULSE", font=font_brand, fill=(255, 255, 255, 255), anchor="mm")
+
+    _draw_rounded_rect(draw, (348, 38, 625, 84), radius=12, fill=(239, 68, 68, 230))
+    draw.text((486, 61), "ПРО-СЦЕНА • ИТОГИ", font=font_tag, fill=(255, 255, 255, 255), anchor="mm")
+
+    draw.text((64, 134), "СВЕЖИЕ РЕЗУЛЬТАТЫ МАТЧЕЙ", font=font_title, fill=(255, 255, 255, 255), anchor="lm")
+
+    # 4 строки-карточки матчей
+    row_x = 64
+    row_w = W - 128
+    row_h = 136
+    row_gap = 20
+    start_y = 186
+
+    for idx, m in enumerate(matches[:4]):
+        ry = start_y + idx * (row_h + row_gap)
+        is_rad_win = m["winner"] == m["radiant"]
+
+        _draw_rounded_rect(
+            draw,
+            (row_x, ry, row_x + row_w, ry + row_h),
+            radius=18,
+            fill=(16, 19, 28, 232),
+            outline=(255, 255, 255, 42),
+            width=2,
+        )
+
+        # Цветной индикатор победителя слева или справа
+        if is_rad_win:
+            draw.rectangle([(row_x, ry + 16), (row_x + 6, ry + row_h - 16)], fill=(34, 197, 94, 255))
+        else:
+            draw.rectangle([(row_x + row_w - 6, ry + 16), (row_x + row_w, ry + row_h - 16)], fill=(34, 197, 94, 255))
+
+        # Центральный блок счёта
+        cx = W // 2
+        score_w = 210
+        _draw_rounded_rect(
+            draw,
+            (cx - score_w // 2, ry + 20, cx + score_w // 2, ry + 84),
+            radius=14,
+            fill=(239, 68, 68, 38),
+            outline=(239, 68, 68, 150),
+            width=2,
+        )
+        score_str = f"{m['radiant_score']}  :  {m['dire_score']}"
+        draw.text((cx, ry + 52), score_str, font=font_score, fill=(255, 255, 255, 255), anchor="mm")
+
+        # Турнир + длительность под счётом
+        league = m.get("league", "")
+        if len(league) > 46:
+            league = league[:44] + "…"
+        sub_txt = f"{league}   •   {m.get('duration_min', 0)} МИН"
+        draw.text((cx, ry + 109), sub_txt, font=font_league, fill=(148, 163, 184, 255), anchor="mm")
+
+        # Левая команда (Radiant)
+        rad_name = m["radiant"][:22]
+        rad_color = (74, 222, 128, 255) if is_rad_win else (215, 222, 235, 255)
+        rad_label = f"WIN  •  {rad_name}" if is_rad_win else rad_name
+        draw.text((cx - score_w // 2 - 36, ry + 52), rad_label, font=font_team, fill=rad_color, anchor="rm")
+
+        # Правая команда (Dire)
+        dire_name = m["dire"][:22]
+        dire_color = (74, 222, 128, 255) if not is_rad_win else (215, 222, 235, 255)
+        dire_label = f"{dire_name}  •  WIN" if not is_rad_win else dire_name
+        draw.text((cx + score_w // 2 + 36, ry + 52), dire_label, font=font_team, fill=dire_color, anchor="lm")
+
+    # Футер
+    foot_y = 846
+    draw.line([(64, foot_y - 22), (W - 64, foot_y - 22)], fill=(255, 255, 255, 38), width=1)
+    draw.text((64, foot_y), "Актуальная статистика про-сцены Dota 2", font=font_foot, fill=(180, 192, 210, 255), anchor="lm")
+    draw.text((W - 64, foot_y), "⚡ Dota Pulse", font=font_foot, fill=(255, 255, 255, 255), anchor="rm")
+
+    out_path = MEDIA_DIR / f"matches_card_{uuid.uuid4().hex[:8]}.png"
+    img.convert("RGB").save(out_path, format="PNG", optimize=True)
+    return out_path

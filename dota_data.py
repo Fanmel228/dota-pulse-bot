@@ -749,6 +749,23 @@ async def find_match_highlight_url(team_a: str, team_b: str) -> Optional[str]:
     return None
 
 
+async def download_youtube_thumb(video_url: str) -> Optional[Path]:
+    """Скачивает реальную обложку YouTube-хайлайта (i.ytimg.com не блокируется с серверов)."""
+    if not video_url:
+        return None
+    m = re.search(r"(?:youtu\.be/|v=)([A-Za-z0-9_-]{11})", video_url)
+    if not m:
+        return None
+    vid = m.group(1)
+    for quality in ("maxresdefault", "sddefault", "hqdefault"):
+        url = f"https://i.ytimg.com/vi/{vid}/{quality}.jpg"
+        out = MEDIA_DIR / f"yt_thumb_{vid}.jpg"
+        saved = await download_file(url, out)
+        if saved and saved.stat().st_size > 15_000:
+            return saved
+    return None
+
+
 async def cut_youtube_highlight(video_url: str, start_sec: int = 35, duration_sec: int = 25) -> Optional[Path]:
     """
     Скачивает и вырезает динамичный 25-сек отрывок хайлайта с YouTube через yt-dlp + ffmpeg.
