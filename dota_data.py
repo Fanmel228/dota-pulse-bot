@@ -206,6 +206,7 @@ def _load_state() -> dict:
             data = json.loads(STATE_FILE.read_text(encoding="utf-8"))
             data.setdefault("seen_news", [])
             data.setdefault("seen_memes", [])
+            data.setdefault("seen_clips", [])
             data.setdefault("seen_patches", [])
             data.setdefault("used_polls", [])
             data.setdefault("used_quizzes", [])
@@ -215,6 +216,7 @@ def _load_state() -> dict:
     return {
         "seen_news": [],
         "seen_memes": [],
+        "seen_clips": [],
         "seen_patches": [],
         "used_polls": [],
         "used_quizzes": [],
@@ -719,6 +721,109 @@ async def fetch_fresh_meme() -> Optional[dict]:
                 "image_path": saved,
                 "caption_hint": caption_ru,
             }
+
+    return None
+
+
+async def find_match_highlight_url(team_a: str, team_b: str) -> Optional[str]:
+    """Ищет ссылку на хайлайты / нарезку конкретного матча на YouTube."""
+    query = f"Dota 2 {team_a} vs {team_b} highlights"
+    try:
+        async with aiohttp.ClientSession(
+            headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/126.0 Safari/537.36"}
+        ) as session:
+            async with session.get(
+                "https://www.youtube.com/results",
+                params={"search_query": query},
+                timeout=aiohttp.ClientTimeout(total=10),
+            ) as resp:
+                if resp.status != 200:
+                    return None
+                body = await resp.text(errors="ignore")
+            m = re.search(r'"videoId":"([A-Za-z0-9_-]{11})"', body)
+            if m:
+                return f"https://youtu.be/{m.group(1)}"
+    except Exception:
+        return None
+    return None
+
+
+async def fetch_fresh_clip() -> Optional[dict]:
+    """
+    Ищет короткий смешной клип / нарезку (MP4) по Dota 2 в открытых Telegram-каналах.
+    """
+    state = _load_state()
+    seen = set(state.get("seen_clips", []))
+
+    headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/126.0 Safari/537.36"}
+    candidates = []
+
+    async with aiohttp.ClientSession(headers=headers) as session:
+        tg_channels = list(MEME_TG_CHANNELS)
+        random.shuffle(tg_channels)
+        for ch in tg_channels:
+            try:
+                async with session.get(f"https://t.me/s/{ch}", timeout=aiohttp.ClientTimeout(total=12)) as resp:
+                    if resp.status != 200:
+                        continue
+                    page = await resp.text()
+                blocks = re.findall(
+                    r'data-post="([^"]+)"(.*?)tgme_widget_message_footer',
+                    page,
+                    re.DOTALL,
+                )
+                for post_id, block in reversed(blocks[-18:]):
+                    if post_id in seen:
+                        continue
+                    vid_match = re.search(r'<video[^>]+src="([^"]+)"', block)
+                    if not vid_match:
+                        continue
+                    txt_match = re.search(
+                        r'class="tgme_widget_message_text[^"]*"[^>]*>(.*?)</div>',
+                        block,
+                        re.DOTALL,
+                    )
+                    caption_hint = _clean_html(txt_match.group(1)) if txt_match else ""
+                    if re.search(r"t\.me/|@\w+|erid|реклам|промокод|ставк|фрибет|подпис", caption_hint, re.IGNORECASE):
+                        continue
+                    if len(caption_hint) > 180:
+                        caption_hint = ""
+                    candidates.append(
+                        {
+                            "id": post_id,
+                            "url": html.unescape(vid_match.group(1)),
+                            "caption_hint": caption_hint,
+                        }
+                    )
+            except Exception:
+                continue
+            if len(candidates) >= 6:
+                break
+
+    random.shuffle(candidates)
+    for item in candidates:
+        out = MEDIA_DIR / f"clip_{uuid.uuid4().hex[:8]}.mp4"
+        try:
+            async with aiohttp.ClientSession(headers=headers) as session:
+                async with session.get(item["url"], timeout=aiohttp.ClientTimeout(total=25)) as resp:
+                    if resp.status != 200:
+                        continue
+                    cl = int(resp.headers.get("Content-Length", "0") or "0")
+                    if cl > 28 * 1024 * 1024:
+                        continue
+                    data = await resp.read()
+                    if 20_000 < len(data) <= 28 * 1024 * 1024:
+                        out.write_bytes(data)
+                        seen.add(item["id"])
+                        state["seen_clips"] = list(seen)[-200:]
+                        _save_state(state)
+                        caption_ru = await translate_to_ru(item["caption_hint"])
+                        return {
+                            "video_path": out,
+                            "caption_hint": caption_ru,
+                        }
+        except Exception:
+            continue
 
     return None
 

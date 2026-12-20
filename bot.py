@@ -42,11 +42,13 @@ from config import (
 from dota_data import (
     check_new_valve_patch,
     fetch_antimeta_heroes,
+    fetch_fresh_clip,
     fetch_fresh_meme,
     fetch_fresh_news,
     fetch_hero_of_the_day,
     fetch_pro_matches,
     fetch_top_meta_heroes,
+    find_match_highlight_url,
     get_next_poll,
     get_next_quiz,
 )
@@ -123,6 +125,7 @@ def _start_inline_menu_kb() -> InlineKeyboardMarkup:
                 InlineKeyboardButton(text="🧠 Викторина", callback_data="menu:quiz"),
             ],
             [
+                InlineKeyboardButton(text="🎬 Клип / Хайлайт", callback_data="menu:clip"),
                 InlineKeyboardButton(text="📊 Статус бота", callback_data="menu:status"),
             ],
             [
@@ -175,11 +178,12 @@ async def _send_draft_preview(bot: Bot, draft_id: str, draft: dict, label: str =
         await bot.send_photo(ADMIN_ID, photo=photo_src, caption=preview, parse_mode=pm, reply_markup=kb)
 
     elif dtype == "video":
+        video_src = draft.get("file_id") or FSInputFile(Path(draft["video_path"]))
         caption = draft.get("caption", "")
         preview = f"📝 <b>{label}:</b>\n\n{caption}" if pm == "HTML" else f"📝 {label}:\n\n{caption}"
         if len(preview) > 1020:
             preview = preview[:1017] + "..."
-        await bot.send_video(ADMIN_ID, video=draft["file_id"], caption=preview, parse_mode=pm, reply_markup=kb)
+        await bot.send_video(ADMIN_ID, video=video_src, caption=preview, parse_mode=pm, reply_markup=kb)
 
     elif dtype == "animation":
         caption = draft.get("caption", "")
@@ -381,6 +385,14 @@ async def send_matches_draft(bot: Bot) -> None:
         )
 
     top_match = matches[0]
+    hl_url = await find_match_highlight_url(top_match["radiant"], top_match["dire"])
+    hl_block = (
+        f'\n\n🎬 <b>Хайлайты {html.escape(top_match["radiant"])} vs {html.escape(top_match["dire"])}:</b> '
+        f'<a href="{hl_url}">Смотреть нарезку на YouTube</a>'
+        if hl_url
+        else ""
+    )
+
     card_path = build_news_card(
         headline=f"{top_match['radiant']} vs {top_match['dire']} — свежие итоги про-сцены",
         tag="ПРО-СЦЕНА",
@@ -389,6 +401,7 @@ async def send_matches_draft(bot: Bot) -> None:
     caption = (
         f"🏆 <b>Свежие результаты матчей про-сцены Dota 2</b>\n\n"
         + "\n\n".join(lines)
+        + hl_block
         + f"\n\n💬 За какой матч болели? Пишите в комментарии 👇\n\n"
         f"#киберспорт\n"
         f"{CHANNEL_SIGNATURE}"
@@ -405,6 +418,29 @@ async def send_matches_draft(bot: Bot) -> None:
     }
     _save_drafts(drafts)
     await _send_draft_preview(bot, draft_id, drafts[draft_id], label="Черновик матчей")
+
+
+async def send_clip_draft(bot: Bot) -> None:
+    clip = await fetch_fresh_clip()
+    if not clip:
+        await bot.send_message(ADMIN_ID, "⚠️ Не удалось найти свежий видео-клип прямо сейчас. Попробуйте чуть позже.")
+        return
+
+    hint = (clip.get("caption_hint") or "").strip()
+    lead = f"🎬 {html.escape(hint)}\n\n" if hint else "🎬 Момент дня из Dota 2\n\n"
+    caption = f"{lead}#мемы\n{CHANNEL_SIGNATURE}"
+
+    draft_id = uuid.uuid4().hex[:10]
+    drafts = _load_drafts()
+    drafts[draft_id] = {
+        "type": "video",
+        "video_path": str(clip["video_path"]),
+        "caption": caption,
+        "parse_mode": "HTML",
+        "source_kind": "clip",
+    }
+    _save_drafts(drafts)
+    await _send_draft_preview(bot, draft_id, drafts[draft_id], label="Черновик клипа")
 
 
 async def send_meme_draft(bot: Bot) -> None:
@@ -583,6 +619,14 @@ async def cmd_matches(message: Message, bot: Bot) -> None:
         return
     await message.answer("⏳ Загружаю свежие матчи про-сцены...")
     await send_matches_draft(bot)
+
+
+@dp.message(Command("clip"))
+async def cmd_clip(message: Message, bot: Bot) -> None:
+    if not _is_admin(message.from_user.id):
+        return
+    await message.answer("⏳ Ищу свежий клип / нарезку по Dota 2...")
+    await send_clip_draft(bot)
 
 
 @dp.message(Command("meme"))
@@ -800,6 +844,9 @@ async def cb_main_menu(callback: CallbackQuery, bot: Bot) -> None:
     elif action == "meme":
         await bot.send_message(ADMIN_ID, "⏳ Ищу свежий Dota 2 мем...")
         await send_meme_draft(bot)
+    elif action == "clip":
+        await bot.send_message(ADMIN_ID, "⏳ Ищу свежий клип / нарезку по Dota 2...")
+        await send_clip_draft(bot)
     elif action == "poll":
         await send_poll_draft(bot)
     elif action == "quiz":
@@ -837,6 +884,7 @@ async def cb_regen(callback: CallbackQuery, bot: Bot) -> None:
         "hero": send_hero_day_draft,
         "matches": send_matches_draft,
         "meme": send_meme_draft,
+        "clip": send_clip_draft,
         "poll": send_poll_draft,
         "quiz": send_quiz_draft,
     }
@@ -915,9 +963,10 @@ async def cb_publish(callback: CallbackQuery, bot: Bot) -> None:
                 parse_mode=pm,
             )
         elif dtype == "video":
+            video_src = draft.get("file_id") or FSInputFile(Path(draft["video_path"]))
             await bot.send_video(
                 CHANNEL_ID,
-                video=draft["file_id"],
+                video=video_src,
                 caption=draft.get("caption", ""),
                 parse_mode=pm,
             )
@@ -993,6 +1042,7 @@ async def main() -> None:
             BotCommand(command="antimeta", description="Анти-мета: кого не пикать"),
             BotCommand(command="hero", description="Герой дня + рабочий билд"),
             BotCommand(command="matches", description="Итоги матчей про-сцены"),
+            BotCommand(command="clip", description="Нарезка / смешной клип Dota 2"),
             BotCommand(command="poll", description="Создать опрос"),
             BotCommand(command="quiz", description="Создать викторину"),
             BotCommand(command="status", description="Статус бота"),
